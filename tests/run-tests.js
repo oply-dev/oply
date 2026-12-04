@@ -177,7 +177,19 @@ t('breathe', async p => {
     // mobile overflow
     const m = await browser.newContext({ viewport: {width:320,height:700} }); const mp = await m.newPage(); await mp.goto(base); await mp.waitForTimeout(500);
     const ow = await mp.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth); await mp.screenshot({path: path.join('/tmp','oply-mobile.png')});
-    results.push({id:'mobile-320', ok: ow<=1, detail:'horizontal overflow px='+ow}); await m.close(); await ctx.close(); }
+    results.push({id:'mobile-320', ok: ow<=1, detail:'horizontal overflow px='+ow}); await m.close();
+    // skip-to-content link
+    const sp = await ctx.newPage();
+    await sp.goto(base + '#/tool/json'); await sp.waitForSelector('[data-testid=tool-json]');
+    await sp.keyboard.press('Tab');
+    const firstClass = await sp.evaluate(() => document.activeElement?.className || '');
+    const skipBox = await sp.locator('.skip-link').boundingBox();
+    await sp.keyboard.press('Enter');
+    const focusedId = await sp.evaluate(() => document.activeElement?.id || '');
+    const stillOnTool = await sp.locator('[data-testid=tool-json]').count();
+    results.push({id:'skip-link', ok: firstClass === 'skip-link' && skipBox && skipBox.x >= 0 && focusedId === 'app' && stillOnTool === 1, detail: `first=${firstClass} target=${focusedId} tool=${stillOnTool}`});
+    await sp.close();
+    await ctx.close(); }
   for (const tc of tests) { if (only.length && !only.includes(tc.id)) continue;
     const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[]; const external=[];
     p.on('request', r => { const u=r.url(); if(!u.startsWith(base)&&!u.startsWith('data:')&&!u.startsWith('blob:')) external.push(u); });

@@ -262,4 +262,12 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
     localStorage.setItem("oply-theme", next);
   } catch (e) {}
 });
+document.querySelector(".skip-link")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const main = document.getElementById("app");
+  if (main) {
+    main.focus();
+    main.scrollIntoView({ block: "start" });
+  }
+});
 route();
