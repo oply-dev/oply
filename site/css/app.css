@@ -62,5 +62,8 @@ html[data-theme=dark] { --motion-icon: #29493d; }
 .bloom-arrow, .graph-rebase { stroke-dasharray: 5 5; animation: trace-line .5s ease-out both; }
 [data-visibility-paused="true"] * { animation-play-state: paused !important; }
 .tool-panel:focus-visible, .ease-handle:focus-visible { outline: 3px solid #91c851; outline-offset: 3px; }
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; padding: 10px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; font-size: 13px; font-weight: 750; text-decoration: none; }
+.skip-link:focus, .skip-link:focus-visible { left: 16px; top: 16px; outline: 3px solid #91c851; outline-offset: 3px; }
+#app:focus { outline: none; }
 
 .footer-inner{flex-wrap:wrap}
