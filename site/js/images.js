@@ -229,7 +229,7 @@ const colorpicker = {
   category: "Images",
   icon: "◒",
   render(root) {
-    root.innerHTML = `<div class="stack"><div class="row"><div class="field"><label for="color-native">Pick a color</label><input id="color-native" type="color" value="#3a8067"></div><button id="color-eye" class="button" hidden>Pick from screen</button></div><div class="grid-two">${["hex", "rgb", "hsl", "hsv", "cmyk"].map((n) => `<div class="field"><div class="output-head"><label for="color-${n}">${n.toUpperCase()}</label>${copyButton("color-" + n)}</div><input id="color-${n}" class="mono" spellcheck="false"></div>`).join("")}</div><div id="color-error" class="error" role="status"></div><div><h3>Contrast ratio</h3><div id="color-contrast" class="metric-grid"></div></div><div><h3>Shade palette</h3><div id="color-shades" class="swatch-row"></div></div><p class="hint">Edit any value to convert it. Contrast is measured against white and black.</p></div>`;
+    root.innerHTML = `<div class="stack"><div class="row"><div class="field"><label for="color-native">Pick a color</label><input id="color-native" type="color" value="#3a8067"></div><button id="color-eye" class="button" hidden>Pick from screen</button></div><div class="grid-two">${["hex", "rgb", "hsl", "hsv", "cmyk"].map((n) => `<div class="field"><div class="output-head"><label for="color-${n}">${n.toUpperCase()}</label>${copyButton("color-" + n)}</div><input id="color-${n}" class="mono" spellcheck="false"></div>`).join("")}</div><div id="color-error" class="error" role="status"></div><div><h2 class="sub">Contrast ratio</h2><div id="color-contrast" class="metric-grid"></div></div><div><h2 class="sub">Shade palette</h2><div id="color-shades" class="swatch-row"></div></div><p class="hint">Edit any value to convert it. Contrast is measured against white and black.</p></div>`;
     let eye = $(root, "#color-eye");
     eye.hidden = !("EyeDropper" in window);
     eye.onclick = async () => {
@@ -288,7 +288,16 @@ const colorpicker = {
           let shade = hslToRgb(h, s, light),
             code =
               "#" + shade.map((x) => x.toString(16).padStart(2, "0")).join("");
-          return `<div class="swatch" style="background:${code};color:${light < 55 ? "#fff" : "#111"}">${code}</div>`;
+          // Label in whichever of white or black reads better on this shade.
+          const shadeLum = shade
+            .map((x) => {
+              x /= 255;
+              return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+            })
+            .reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0);
+          const ink =
+            1.05 / (shadeLum + 0.05) >= (shadeLum + 0.05) / 0.05 ? "#fff" : "#000";
+          return `<div class="swatch" style="background:${code};color:${ink}">${code}</div>`;
         })
         .join("");
       $(root, "#color-error").textContent = "";

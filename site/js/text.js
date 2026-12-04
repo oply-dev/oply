@@ -54,7 +54,7 @@ const diff = {
   category: "Text",
   icon: "±",
   render(root) {
-    root.innerHTML = `<div class="stack"><div class="grid-two"><div class="field"><label for="diff-a">Original text</label><textarea id="diff-a" class="mono" placeholder="Paste the original text"></textarea></div><div class="field"><label for="diff-b">Changed text</label><textarea id="diff-b" class="mono" placeholder="Paste the changed text"></textarea></div></div><div class="output-head"><h3>Comparison</h3><div class="button-group"><span id="diff-counts" class="hint"></span>${copyButton("diff-output")}</div></div><div id="diff-output" class="result-box" aria-live="polite">Add text to compare.</div></div>`;
+    root.innerHTML = `<div class="stack"><div class="grid-two"><div class="field"><label for="diff-a">Original text</label><textarea id="diff-a" class="mono" placeholder="Paste the original text"></textarea></div><div class="field"><label for="diff-b">Changed text</label><textarea id="diff-b" class="mono" placeholder="Paste the changed text"></textarea></div></div><div class="output-head"><h2 class="sub">Comparison</h2><div class="button-group"><span id="diff-counts" class="hint"></span>${copyButton("diff-output")}</div></div><div id="diff-output" class="result-box" aria-live="polite">Add text to compare.</div></div>`;
     function run() {
       let a = $(root, "#diff-a").value,
         b = $(root, "#diff-b").value;

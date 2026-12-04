@@ -31,6 +31,32 @@ python3 -m http.server 8000 --directory site
 
 Then open [http://localhost:8000/](http://localhost:8000/).
 
+## How it is put together
+
+Everything under `site/` is served as it is. There is no build step.
+
+| File | What it holds |
+| --- | --- |
+| `index.html` | The shell (header, footer, command palette) and the home and tool page templates |
+| `css/app.css` | Design tokens at the top (dark by default, light as an override), then every component |
+| `js/app.js` | Routing, home, search, the tool page, the command palette, theme, toasts, shortcuts |
+| `js/tools.js` | The catalogue: one line per tool. Home and search read only this file |
+| `js/belt.js` | The 3D belt on the home page and the tiles that fly from it. Decoration only |
+| `js/common.js` | Helpers shared by tools, including the `io()` / `pane()` tool page template |
+| `js/<group>.js` | The tools themselves, loaded the first time one is opened |
+| `sw.js` | Keeps a copy of the site so it opens offline after one visit |
+| `fonts/` | One self-hosted display font (Bricolage Grotesque, OFL-1.1) |
+
+Open `#/kit` on the running site to see every component in both themes.
+
+### Adding a tool
+
+1. Add its object, `{ id, name, desc, category, icon, render(root) }`, to a module and to that module's exported list.
+2. Add one line for it to `site/js/tools.js` with the same id, name, description and category, plus a tile glyph of one to four characters.
+3. Run the tests. They fail if the catalogue and the modules disagree.
+
+Lay the tool out with `io(pane("in", …), pane("out", …))` from `common.js` so it matches the rest. The JSON formatter and the Password generator are the two reference examples.
+
 ## Tests
 
 ```sh

@@ -8,6 +8,8 @@ import {
   get,
   save,
   uid,
+  io,
+  pane,
 } from "./common.js";
 const password = {
   id: "password",
@@ -16,7 +18,19 @@ const password = {
   category: "Privacy",
   icon: "🔑",
   render(root) {
-    root.innerHTML = `<div class="stack"><div class="field"><div class="output-head"><label for="password-output">Your password</label>${copyButton("password-output")}</div><input id="password-output" class="mono" readonly autocomplete="off"></div><div class="field"><div class="output-head"><label for="password-length">Password length</label><input id="password-length-number" type="number" min="4" max="128" value="20" aria-label="Password length number" style="width:75px"></div><input id="password-length" type="range" min="4" max="128" value="20"></div><div class="checks"><label class="check"><input id="password-lower" type="checkbox" checked> lowercase</label><label class="check"><input id="password-upper" type="checkbox" checked> UPPERCASE</label><label class="check"><input id="password-digits" type="checkbox" checked> Numbers</label><label class="check"><input id="password-symbols" type="checkbox" checked> Symbols</label></div><div><div class="output-head"><span class="field-label">Estimated strength</span><span id="password-strength" class="hint"></span></div><div class="bar"><span id="password-meter"></span></div></div><div id="password-error" class="error" role="status"></div><div><button class="button primary" id="password-generate">Generate password</button></div></div>`;
+    root.innerHTML = io(
+      pane("in", {
+        title: "Recipe",
+        body: `<div class="field"><div class="output-head"><label for="password-length">Length</label><input id="password-length-number" type="number" min="4" max="128" value="20" aria-label="Password length number" style="width:84px"></div><input id="password-length" type="range" min="4" max="128" value="20"></div><div class="field"><span class="field-label" id="password-sets">Characters</span><div class="checks" role="group" aria-labelledby="password-sets"><label class="toggle"><input id="password-lower" type="checkbox" checked><span>lowercase</span></label><label class="toggle"><input id="password-upper" type="checkbox" checked><span>UPPERCASE</span></label><label class="toggle"><input id="password-digits" type="checkbox" checked><span>Numbers</span></label><label class="toggle"><input id="password-symbols" type="checkbox" checked><span>Symbols</span></label></div></div>`,
+        foot: `<button class="button primary" id="password-generate" data-primary>Generate password</button><div id="password-error" class="error" role="status"></div>`,
+      }),
+      pane("out", {
+        title: "Your password",
+        tools: copyButton("password-output"),
+        body: `<label class="sr-only" for="password-output">Your password</label><textarea id="password-output" class="mono password-out" readonly rows="3" autocomplete="off" spellcheck="false"></textarea><div><div class="output-head"><span class="field-label">Estimated strength</span><span id="password-strength" class="hint"></span></div><div class="bar"><span id="password-meter"></span></div></div>`,
+        foot: `<p class="status" data-state="ok">Made with your browser’s secure random source. Never sent, never stored.</p>`,
+      }),
+    );
     const r = $(root, "#password-length"),
       n = $(root, "#password-length-number");
     const sets = [
@@ -55,8 +69,10 @@ const password = {
       }
       $(root, "#password-output").value = chars.join("");
       let bits = Math.floor(len * Math.log2(all.length));
+      const level = bits >= 80 ? "Strong" : bits >= 50 ? "Good" : "Weak";
       $(root, "#password-strength").textContent =
-        bits >= 80 ? "Strong" : bits >= 50 ? "Good" : "Weak";
+        `${level}, about ${bits} bits`;
+      $(root, "#password-meter").dataset.level = level.toLowerCase();
       $(root, "#password-meter").style.width =
         Math.min(100, (bits / 100) * 100) + "%";
     }

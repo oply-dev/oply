@@ -2,21 +2,210 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-V+tZOhvK17bQNRYuZp1RABSZAV8h7lr9oHK6JFq3vPU=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' data: blob:; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f8f4">
-  <meta name="description" content="Oply is a collection of free, useful tools that run right in your browser.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#12162b">
+  <meta name="description" content="Oply is a free, open-source set of small tools that run entirely in your browser. No sign-up, no uploads, no tracking, and it works offline.">
   <meta property="og:title" content="Oply — useful tools, right here">
-  <meta property="og:description" content="Oply is a collection of free, useful tools that run right in your browser.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='17' fill='%231c5244'/%3E%3Cpath d='M18 21h28v7H18zm0 15h28v7H18z' fill='%23d8f675'/%3E%3Cpath d='M28 15h8v34h-8z' fill='%23d8f675'/%3E%3C/svg%3E">
+  <meta property="og:description" content="Free, open-source tools that run entirely in your browser. Nothing leaves your device.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23ffd45c'/%3E%3Cpath d='M23.7 12.9A8.5 8.5 0 1 1 18.2 8.3' fill='none' stroke='%23131834' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='8.2' r='2.3' fill='%23131834'/%3E%3C/svg%3E">
   <title>Oply — useful tools, right here</title>
+  <link rel="preload" href="fonts/oply-display.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/app.css">
-  <script>try{const t=localStorage.getItem('oply-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <script>
+    // Theme before first paint: a saved choice wins, otherwise follow the system.
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("oply-theme"); } catch (e) {}
+      if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
-  <header class="site-header"><div class="header-inner"><a class="brand" href="#/" aria-label="Oply home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M7 10h18v4H7zm0 8h18v4H7zM14 6h4v20h-4z"/></svg></span><span>Oply<span class="brand-dot">.</span></span></a><div class="header-right"><span class="header-note"><span></span> A little more done, every day</span><button class="icon-button theme-toggle" id="theme-toggle" aria-label="Toggle color theme" title="Toggle color theme"><svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></button></div></div></header>
-  <main id="app"></main>
-  <footer><div class="footer-inner"><span>Oply — free tools that run in your browser. No sign-up, no tracking.</span><span>Oply is open source under the <a href="LICENSE">MIT License</a> · <a href="THIRD_PARTY_LICENSES.txt">Third-party licenses</a> · <a href="#/licenses">License details</a></span><span class="footer-contact">Contact: <a href="mailto:hello@oply.dev">hello@oply.dev</a> · Security reports: <a href="mailto:sam@oply.dev">sam@oply.dev</a></span></div></footer>
-  <noscript><div class="noscript">Oply needs JavaScript enabled to run its tools in your browser.</div></noscript>
+  <a class="skip-link" href="#app" data-skip>Skip to content</a>
+
+  <header class="site-header">
+    <a class="brand" href="#/" aria-label="Oply home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#ffd45c"/>
+        <path d="M23.7 12.9A8.5 8.5 0 1 1 18.2 8.3" fill="none" stroke="#131834" stroke-width="3.4" stroke-linecap="round"/>
+        <circle class="brand-mote" cx="23" cy="8.2" r="2.3" fill="#131834"/>
+      </svg>
+      <span>Oply</span>
+    </a>
+    <nav class="header-actions" aria-label="Site">
+      <button class="jump" id="palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+        <span class="jump-label">Jump to a tool</span>
+        <kbd aria-hidden="true"><span data-mod>Ctrl</span>K</kbd>
+      </button>
+      <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch color theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg>
+      </button>
+      <a class="star" href="https://github.com/oply-dev/oply" rel="noopener noreferrer" aria-label="Star Oply on GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m12 2.8 2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9Z"/></svg>
+        <span>Star</span>
+      </a>
+    </nav>
+  </header>
+
+  <main id="app" tabindex="-1"></main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-cta">
+        <p>Oply is free and open source. If it saved you a minute, a star helps the next person find it.</p>
+        <a class="button primary" href="https://github.com/oply-dev/oply" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="m12 2.8 2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9Z"/></svg>
+          Star on GitHub
+        </a>
+      </div>
+      <p class="footer-meta">
+        <span>Oply is open source under the <a href="LICENSE">MIT License</a>.</span>
+        <a href="https://github.com/oply-dev/oply" rel="noopener noreferrer">Source on GitHub</a>
+        <a href="THIRD_PARTY_LICENSES.txt">Third-party licenses</a>
+        <a href="#/licenses">License details</a>
+        <a href="#/kit">Component kit</a>
+      </p>
+      <p class="footer-meta footer-contact">Contact: <a href="mailto:hello@oply.dev">hello@oply.dev</a> · Security reports: <a href="mailto:sam@oply.dev">sam@oply.dev</a></p>
+    </div>
+  </footer>
+
+  <!-- Command palette: Ctrl/Cmd+K from anywhere -->
+  <dialog class="palette" id="palette" aria-label="Jump to a tool">
+    <div class="palette-input">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+      <input id="palette-input" type="text" role="combobox" aria-label="Jump to a tool or action" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" placeholder="Jump to a tool or action…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <kbd aria-hidden="true">Esc</kbd>
+    </div>
+    <ul class="palette-list" id="palette-list" role="listbox" aria-label="Tools and actions"></ul>
+    <p class="palette-empty" id="palette-empty" hidden>Nothing matches that. Try “pdf”, “hash” or “json”.</p>
+    <p class="palette-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> open <kbd>Esc</kbd> close</p>
+  </dialog>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <!-- ───────────── Home ───────────── -->
+  <template id="view-home">
+    <div class="view">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">Useful tools,<br>right here.</h1>
+          <p class="hero-promise"><strong>Nothing leaves your browser.</strong> No sign-up, no uploads, no tracking, and every tool keeps working offline.</p>
+        </div>
+        <figure class="belt-stage" id="belt-stage">
+          <figcaption>This belt has only one side. So does Oply: yours.</figcaption>
+        </figure>
+        <div class="search" id="finder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+          <input type="search" id="tool-search" placeholder="Search tools…" aria-label="Search tools" aria-describedby="search-status" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+          <kbd aria-hidden="true">/</kbd>
+        </div>
+      </section>
+
+      <div class="shelf">
+        <div class="finder">
+          <div class="chips" id="categories" role="group" aria-label="Filter tools by category"></div>
+          <p class="sr-only" id="search-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="catalogue" id="catalogue"></div>
+
+        <div class="empty" id="no-results" hidden>
+          <strong>No tool matches that yet</strong>
+          <span>Try a shorter word, or clear the search to see everything.</span>
+          <button class="button" type="button" id="clear-search">Clear search</button>
+        </div>
+
+        <section class="trust" id="trust" aria-labelledby="trust-title">
+          <div>
+            <h2 id="trust-title">Nothing leaves your browser</h2>
+            <p class="trust-proof" id="trust-proof">Every file this page uses comes from this site, and it talks to no other server. Open your browser’s network panel and check.</p>
+          </div>
+          <ul class="trust-points">
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M2 8.8a15 15 0 0 1 20 0M5.2 12.4a10 10 0 0 1 13.6 0M8.6 16a5 5 0 0 1 6.8 0M12 19.6h.01M3 3l18 18"/></svg>
+              <strong>Works offline</strong>
+              <span>After one visit, switch off your connection and keep going.</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20.5c1.4-4 4.4-5.6 8-5.6s6.6 1.6 8 5.6M3 3l18 18"/></svg>
+              <strong>No accounts</strong>
+              <span>There is nothing to sign up for and nothing to log in to.</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>
+              <strong>No trackers</strong>
+              <span>No analytics, no cookies, no third-party scripts.</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.6 5l-3.2 14"/></svg>
+              <strong>Open source</strong>
+              <span>MIT License. Read every line, or host your own copy.</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="labs" id="labs" aria-labelledby="labs-title">
+          <div class="section-head">
+            <h2 id="labs-title">Labs</h2>
+            <p>Interactive explainers. Change one setting and watch a system react.</p>
+          </div>
+          <ul class="lab-list" id="lab-list" role="list"></ul>
+        </section>
+
+        <section class="soon" id="soon" aria-labelledby="soon-title">
+          <div class="section-head">
+            <h2 id="soon-title">Coming soon</h2>
+            <p>Ideas on the drawing board. Most of them need a server, so they are not here yet.</p>
+          </div>
+          <ul class="soon-list" id="soon-list" role="list"></ul>
+        </section>
+      </div>
+    </div>
+  </template>
+
+  <!-- ───────────── Tool page: one layout for every tool ───────────── -->
+  <template id="view-tool">
+    <article class="tool-page view">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <a class="back-link" href="#/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          All tools
+        </a>
+        <span aria-hidden="true">/</span>
+        <span data-slot="category"></span>
+      </nav>
+      <header class="tool-header">
+        <span class="tile tile--xl" data-slot="tile" aria-hidden="true"></span>
+        <div>
+          <h1 data-slot="name" tabindex="-1"></h1>
+          <p data-slot="desc"></p>
+        </div>
+        <p class="local-badge"><span class="loop" aria-hidden="true"></span>Runs locally</p>
+      </header>
+
+      <div class="tool-panel" data-slot="panel">
+        <p class="loading"><span class="spinner" aria-hidden="true"></span>Opening the tool…</p>
+      </div>
+
+      <footer class="tool-foot">
+        <ul class="shortcuts" aria-label="Keyboard shortcuts">
+          <li><kbd data-mod>Ctrl</kbd><kbd>Enter</kbd> Run</li>
+          <li><kbd data-alt>Alt</kbd><kbd>Shift</kbd><kbd>C</kbd> Copy result</li>
+          <li><kbd data-alt>Alt</kbd><kbd>Shift</kbd><kbd>R</kbd> Reset</li>
+          <li><kbd data-mod>Ctrl</kbd><kbd>K</kbd> Jump to another tool</li>
+        </ul>
+        <button class="button small" type="button" data-action="reset">Reset tool</button>
+        <p class="tool-note">Runs in your browser. What you type or open here never leaves this device. <span class="license-badge">MIT License</span><span data-slot="libraries"></span></p>
+      </footer>
+    </article>
+  </template>
+
+  <noscript><div class="noscript">Oply needs JavaScript to run its tools in your browser.</div></noscript>
 </body>
 </html>

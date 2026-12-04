@@ -6,3 +6,4 @@ tests/*-out.txt
 /tmp/
 playwright-report/
 test-results/
+screenshots-review/

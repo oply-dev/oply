@@ -10,6 +10,8 @@ Open `http://localhost:8000/` in a browser. Tool processing runs on the device, 
 
 Oply's own code is available under the [MIT License](LICENSE). Bundled components and their licenses are documented in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) and on the site's licenses page.
 
+After the first visit the site also works offline: `sw.js` keeps a copy of its own files, and the PDF and OCR engines are kept once a tool has used them.
+
 ## 51 tools
 
 - **Privacy (5):** Password generator, Hash generator, What my browser reveals, Temporary / local notes, Image EXIF viewer & stripper.

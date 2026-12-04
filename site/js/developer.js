@@ -1,4 +1,15 @@
-import { $, esc, copyButton, download, loadScript, clamp } from "./common.js";
+import {
+  $,
+  esc,
+  copyButton,
+  download,
+  loadScript,
+  clamp,
+  io,
+  pane,
+  clearButton,
+  wrapButton,
+} from "./common.js";
 const json = {
   id: "json",
   name: "JSON formatter & validator",
@@ -6,7 +17,26 @@ const json = {
   category: "Developer",
   icon: "{}",
   render(root) {
-    root.innerHTML = `<div class="stack"><div class="grid-two"><div class="field"><label for="json-input">JSON input</label><textarea id="json-input" class="mono" placeholder='{"hello":"world"}'></textarea></div><div class="field"><div class="output-head"><label for="json-output">Result</label>${copyButton("json-output")}</div><textarea id="json-output" class="mono" readonly></textarea></div></div><div class="row"><button id="json-format" class="button primary">Format JSON</button><button id="json-minify" class="button">Minify</button><label class="check"><input id="json-sort" type="checkbox"> Sort keys</label></div><div id="json-error" class="error" role="status"></div></div>`;
+    root.innerHTML = io(
+      pane("in", {
+        title: "Input",
+        tools: `<button type="button" class="button small quiet" id="json-sample">Try a sample</button>${clearButton("json-input")}`,
+        body: `<label class="sr-only" for="json-input">JSON input</label><textarea id="json-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder='{"hello":"world"}'></textarea>`,
+        foot: `<button id="json-format" class="button primary" data-primary>Format JSON</button><button id="json-minify" class="button">Minify</button><label class="toggle"><input id="json-sort" type="checkbox"><span>Sort keys</span></label>`,
+      }),
+      pane("out", {
+        title: "Result",
+        tools: `${wrapButton("json-output")}${copyButton("json-output")}<button type="button" class="button small" id="json-download">Download</button>`,
+        body: `<label class="sr-only" for="json-output">Result</label><textarea id="json-output" class="mono code" readonly wrap="off" placeholder="Formatted JSON appears here."></textarea>`,
+        foot: `<p id="json-error" class="status" role="status"></p>`,
+      }),
+    );
+    const status = $(root, "#json-error");
+    const say = (text, state) => {
+      status.textContent = text;
+      if (state) status.dataset.state = state;
+      else delete status.dataset.state;
+    };
     function sorted(v) {
       if (Array.isArray(v)) return v.map(sorted);
       if (v && typeof v === "object")
@@ -21,7 +51,7 @@ const json = {
       let input = $(root, "#json-input").value;
       if (!input.trim()) {
         $(root, "#json-output").value = "";
-        $(root, "#json-error").textContent = "";
+        say("");
         return;
       }
       try {
@@ -32,14 +62,24 @@ const json = {
           null,
           pretty ? 2 : 0,
         );
-        $(root, "#json-error").textContent = "Valid JSON";
+        say("Valid JSON", "ok");
       } catch (e) {
         $(root, "#json-output").value = "";
-        $(root, "#json-error").textContent = e.message;
+        say(e.message, "error");
       }
     }
     $(root, "#json-format").onclick = () => run(true);
     $(root, "#json-minify").onclick = () => run(false);
+    $(root, "#json-sample").onclick = () => {
+      $(root, "#json-input").value =
+        '{"name":"oply","tools":51,"runsLocally":true,"categories":["text","developer","privacy"]}';
+      run(true);
+    };
+    $(root, "#json-download").onclick = () => {
+      const value = $(root, "#json-output").value;
+      if (value) download(value, "formatted.json", "application/json");
+      else say("Nothing to download yet. Format some JSON first.");
+    };
   },
 };
 function to64(bytes) {
@@ -158,7 +198,7 @@ const regex = {
   category: "Developer",
   icon: ".*",
   render(root) {
-    root.innerHTML = `<div class="stack"><div class="row"><div class="field grow"><label for="regex-pattern">Pattern</label><input id="regex-pattern" class="mono" placeholder="e.g. \\bword\\b"></div><div class="field" style="width:120px"><label for="regex-flags">Flags</label><input id="regex-flags" class="mono" value="g"></div></div><div class="field"><label for="regex-text">Test text</label><textarea id="regex-text" placeholder="Text to search"></textarea></div><div class="field"><label for="regex-replace">Replace with</label><input id="regex-replace" placeholder="Replacement text (optional)"></div><div id="regex-error" class="error" role="status"></div><div><h3>Highlighted matches</h3><div id="regex-highlight" class="result-box" style="white-space:pre-wrap"></div></div><div><div class="output-head"><h3>Matches &amp; groups</h3>${copyButton("regex-matches")}</div><div id="regex-matches" class="result-box">Enter a pattern and text.</div></div><div class="field"><div class="output-head"><label for="regex-output">Replacement result</label>${copyButton("regex-output")}</div><textarea id="regex-output" readonly></textarea></div></div>`;
+    root.innerHTML = `<div class="stack"><div class="row"><div class="field grow"><label for="regex-pattern">Pattern</label><input id="regex-pattern" class="mono" placeholder="e.g. \\bword\\b"></div><div class="field" style="width:120px"><label for="regex-flags">Flags</label><input id="regex-flags" class="mono" value="g"></div></div><div class="field"><label for="regex-text">Test text</label><textarea id="regex-text" placeholder="Text to search"></textarea></div><div class="field"><label for="regex-replace">Replace with</label><input id="regex-replace" placeholder="Replacement text (optional)"></div><div id="regex-error" class="error" role="status"></div><div><h2 class="sub">Highlighted matches</h2><div id="regex-highlight" class="result-box" style="white-space:pre-wrap"></div></div><div><div class="output-head"><h2 class="sub">Matches &amp; groups</h2>${copyButton("regex-matches")}</div><div id="regex-matches" class="result-box">Enter a pattern and text.</div></div><div class="field"><div class="output-head"><label for="regex-output">Replacement result</label>${copyButton("regex-output")}</div><textarea id="regex-output" readonly></textarea></div></div>`;
     const workerSource = `
       self.onmessage = ({ data }) => {
         try {

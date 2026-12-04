@@ -27,10 +27,14 @@ export function download(data, name, type = "application/octet-stream") {
 }
 export function copyText(text, button, signal) {
   const done = () => {
-    if (button && !signal?.aborted) {
-      const old = button.textContent;
-      button.textContent = "Copied!";
-      const timer = setTimeout(() => (button.textContent = old), 1400);
+    toast("Copied");
+    if (button && !signal?.aborted && !button.dataset.label) {
+      button.dataset.label = button.textContent;
+      button.textContent = "Copied";
+      const timer = setTimeout(() => {
+        button.textContent = button.dataset.label;
+        delete button.dataset.label;
+      }, 1400);
       signal?.addEventListener("abort", () => clearTimeout(timer), { once: true });
     }
   };
@@ -54,6 +58,10 @@ export function copyText(text, button, signal) {
     } catch (e) {}
     t.remove();
   }
+}
+// A short confirmation at the bottom of the screen. app.js draws it.
+export function toast(message) {
+  window.dispatchEvent(new CustomEvent("oply:toast", { detail: message }));
 }
 export function copyButton(target, label = "Copy") {
   return `<button type="button" class="button small" data-copy="${esc(target)}">${label}</button>`;
@@ -255,4 +263,28 @@ export function simulationPlayer(scope, root, id, advance, draw, interval = 0.7)
     if (reduced) { pause(); draw(0); }
   });
   return { pause, step, play, reset() { pause(); elapsed = 0; } };
+}
+// ── The tool page template ──────────────────────────────────────────────────
+// Every tool can lay itself out as an input pane and an output pane:
+//
+//   root.innerHTML = io(
+//     pane("in",  { title: "Input",  tools: clearButton("x-input"), body, foot }),
+//     pane("out", { title: "Result", tools: copyButton("x-output"), body, foot }),
+//   );
+//
+// tools: small buttons in the pane header (clear, wrap, copy, download).
+// body:  the fields. foot: the primary action on the input side, the status
+// line on the output side. Side by side on desktop, stacked on small screens.
+export function pane(kind, { title, tools = "", body = "", foot = "" }) {
+  return `<section class="pane pane-${kind}" aria-label="${esc(title)}"><header class="pane-head"><h2 class="pane-title">${esc(title)}</h2><div class="pane-tools">${tools}</div></header><div class="pane-body">${body}</div>${foot ? `<footer class="pane-foot">${foot}</footer>` : ""}</section>`;
+}
+export function io(input, output) {
+  return `<div class="io">${input}<span class="io-link" aria-hidden="true"></span>${output}</div>`;
+}
+// Header buttons that app.js wires up for every tool.
+export function clearButton(target, label = "Clear") {
+  return `<button type="button" class="button small quiet" data-clear="${esc(target)}">${label}</button>`;
+}
+export function wrapButton(target) {
+  return `<button type="button" class="button small" data-wrap="${esc(target)}" aria-pressed="false">Wrap lines</button>`;
 }

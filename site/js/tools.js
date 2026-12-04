@@ -1,0 +1,118 @@
+// The catalogue.
+//
+// Home, search, the belt and the command palette read only this file, so the
+// home page never has to download a tool's code. Each tool's logic still lives
+// in its own module as { id, name, desc, category, icon, render(root) } and is
+// imported the first time the tool is opened (see loaders in app.js).
+//
+// To add a tool: add its object to a module as before, then add one line here.
+// `npm test` fails if this list and the modules disagree.
+
+export const CATEGORIES = [
+  "Text",
+  "Developer",
+  "Privacy",
+  "Images",
+  "PDF",
+  "Converters",
+  "Labs",
+  "Motion",
+];
+
+// id, name, one-line purpose, category, tile glyph (1-4 characters),
+// module file (without .js), extra words that search should match.
+const t = (id, name, desc, category, glyph, module, words = "") => ({
+  id,
+  name,
+  desc,
+  category,
+  glyph,
+  module,
+  words,
+});
+
+export const TOOLS = [
+  // Text
+  t("diff", "Text diff", "Compare two pieces of text, line by line.", "Text", "±", "text", "compare changes"),
+  t("markdown", "Markdown editor", "Write Markdown and see a safe, live preview.", "Text", "md", "text", "preview readme"),
+  t("wordcount", "Word & character counter", "Count words, characters, sentences, and reading time.", "Text", "wc", "text", "length letters"),
+  t("case", "Case converter", "Change text between common writing and code styles.", "Text", "aA", "text", "camel snake kebab upper lower title"),
+  t("lorem", "Lorem ipsum generator", "Create placeholder paragraphs for designs and drafts.", "Text", "¶", "text", "dummy filler"),
+  t("sortlines", "Sort & tidy lines", "Sort, deduplicate, reverse, or shuffle lines of text.", "Text", "a-z", "extras", "unique dedupe order"),
+  t("slug", "Slugify & text cleaner", "Turn a title into a neat, URL-friendly slug.", "Text", "a-b", "extras", "url seo clean"),
+  t("resume", "Resume line checker", "Get simple, local suggestions for clearer resume bullets.", "Text", "cv", "extras", "bullet job"),
+
+  // Developer
+  t("json", "JSON formatter & validator", "Format, validate, minify, and sort JSON.", "Developer", "{}", "developer", "pretty print beautify lint"),
+  t("base64", "Base64 encoder / decoder", "Encode or decode text and files, safely in UTF-8.", "Developer", "64", "developer", "b64"),
+  t("jwt", "JWT decoder", "Inspect a token’s header and payload locally.", "Developer", "jwt", "developer", "auth bearer claims"),
+  t("regex", "Regex tester", "Test expressions, inspect matches, and try replacements.", "Developer", ".*", "developer", "regular expression pattern"),
+  t("uuid", "UUID generator", "Generate one or many random v4 or time-ordered v7 IDs.", "Developer", "id", "developer", "guid unique"),
+  t("urlcodec", "URL encoder & parser", "Encode or decode text and inspect query parameters.", "Developer", "%20", "developer", "percent query string uri"),
+  t("timestamp", "Unix timestamp converter", "Convert seconds, milliseconds, and readable dates.", "Developer", "ts", "developer", "epoch date time"),
+  t("qr", "QR code generator", "Make a QR code for text or a link, with custom colors.", "Developer", "qr", "developer", "barcode"),
+  t("cron", "Cron expression explainer", "Understand a five-field cron schedule and its next runs.", "Developer", "*/5", "extras", "crontab schedule"),
+  t("chmod", "chmod calculator", "Translate file permissions between checkboxes and octal.", "Developer", "755", "extras", "unix rwx"),
+  t("cidr", "IPv4 subnet calculator", "Find network, broadcast, mask, and usable host range.", "Developer", "/24", "extras", "ip cidr netmask"),
+  t("alternatives", "App alternatives finder", "Browse a small editorial list of free or open-source alternatives.", "Developer", "alt", "extras", "replace software"),
+
+  // Privacy
+  t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),
+  t("hash", "Hash generator", "Calculate common hashes for text or a local file.", "Privacy", "#", "privacy", "md5 sha sha256 checksum"),
+  t("fingerprint", "What my browser reveals", "See the small details your browser shares with websites.", "Privacy", "o_o", "privacy", "user agent tracking fingerprint"),
+  t("notes", "Temporary / local notes", "Jot things down and keep them on this device.", "Privacy", "txt", "privacy", "scratchpad memo"),
+  t("exif", "Image EXIF viewer & stripper", "Inspect image metadata and remove it before sharing.", "Privacy", "f/2", "privacy", "gps photo location"),
+
+  // Images
+  t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),
+  t("whiteboard", "Simple whiteboard", "Sketch, erase, and save a little space for ideas.", "Images", "~", "images", "draw doodle"),
+  t("colorpicker", "Color picker & converter", "Explore color values, contrast, and matching shades.", "Images", "rgb", "images", "hex hsl palette colour"),
+
+  // PDF
+  t("pdfmerge", "PDF merge", "Combine multiple PDFs in the order you choose.", "PDF", "a+b", "pdf", "join combine"),
+  t("pdfsplit", "PDF split & extract", "Pick pages from a PDF or split it into single pages.", "PDF", "a|b", "pdf", "pages separate"),
+  t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),
+  t("ocr", "Image to text OCR", "Extract English text from an image on your device.", "PDF", "[a]", "pdf", "scan recognize recognise"),
+
+  // Converters
+  t("units", "Unit converter", "Convert everyday measurements in a few clicks.", "Converters", "km", "converters", "length weight temperature"),
+  t("numbase", "Number base converter", "Convert large integers between binary, octal, decimal, and hex.", "Converters", "0x", "converters", "hexadecimal bits"),
+  t("csvjson", "CSV ↔ JSON converter", "Convert table data with support for quotes and delimiters.", "Converters", "a,b", "extras", "spreadsheet"),
+  t("salary", "Pay period calculator", "Convert a pay amount between common time periods.", "Converters", "/hr", "extras", "salary wage hourly annual"),
+  t("sunmoon", "Sun & Moon calculator", "Estimate sunrise, sunset, day length, and lunar phase.", "Converters", "sun", "extras", "daylight"),
+
+  // Labs
+  t("lb", "Load balancer lab", "See how routing choices affect busy servers and latency.", "Labs", "lb", "labs", "round robin"),
+  t("lru", "Cache lab", "Compare eviction policies across different workloads.", "Labs", "lru", "labs", "lfu fifo"),
+  t("ring", "Consistent hashing lab", "See how a hash ring moves keys when nodes change.", "Labs", "h()", "labs", "sharding"),
+  t("tokenizer", "Tokenizer lab", "Train a tiny byte-pair tokenizer and inspect its tokens.", "Labs", "tok", "labs", "bpe llm"),
+  t("tcp", "TCP handshake lab", "Follow a connection from handshake to teardown.", "Labs", "syn", "labs2", "network socket ack fin"),
+  t("dnswalk", "DNS resolution lab", "Trace a simulated lookup and see a cache hit.", "Labs", "dns", "labs2", "resolver domain lookup"),
+  t("sortrace", "Sorting race", "Race four sorting algorithms on the same array.", "Labs", "↕", "labs2", "algorithm quicksort mergesort bubble"),
+  t("ratelimit", "Rate limiter lab", "Compare four rate limits on seeded traffic.", "Labs", "r/s", "labs2", "token bucket throttle"),
+  t("raft", "Raft election lab", "Watch nodes elect leaders and handle failures.", "Labs", "raft", "labs2", "consensus leader distributed"),
+  t("gitgraph", "Git branching lab", "Practice branching commands in a simulated graph.", "Labs", "git", "labs2", "branch merge rebase commit"),
+  t("bloom", "Bloom filter lab", "See how bits can answer membership questions.", "Labs", "0|1", "labs2", "probabilistic hash set"),
+
+  // Motion
+  t("easing", "Cubic-bezier easing designer", "Shape easing curves and compare their motion.", "Motion", "ease", "motion", "animation css curve bezier"),
+  t("tone", "Tone generator", "Explore waveforms, pitch, and musical notes.", "Motion", "Hz", "motion", "sound audio frequency sine"),
+  t("breathe", "Breathing pacer", "Follow a gentle breathing rhythm at your pace.", "Motion", "in", "motion", "calm relax breath box"),
+];
+
+// Ideas that are not built yet. Shown as a teaser, never as links.
+const s = (id, name, desc, glyph, note = "") => ({ id, name, desc, glyph, note });
+
+export const SOON = [
+  s("temp-email", "Temporary email inbox", "A short-lived inbox for messages you do not need to keep.", "@"),
+  s("file-transfer", "Encrypted file transfer", "Share an encrypted file with a one-time link.", "p2p"),
+  s("paste", "Encrypted expiring paste", "Share a private note that disappears after a set time.", "ttl"),
+  s("unshorten", "URL unshortener", "See where a shortened link leads before opening it.", "url?"),
+  s("dns", "DNS leak test", "Check which DNS resolver your connection uses.", "dns"),
+  s("secret", "One-time secret links", "Share a secret that can only be opened once.", "1x"),
+  s("codeguard", "Code protector", "An idea to harden JavaScript, TypeScript, WebAssembly, Python, compiled binaries, and AI models against automated analysis and reconstruction; heavy processing needs a server.", "obf"),
+  s("satellite", "Satellite pass finder", "Find overhead passes using current orbit data.", "sat", "Needs live orbit data"),
+  s("roles", "Open roles radar", "Explore current opportunities from a live listings service.", "jobs", "Needs a job-listings server"),
+];
+
+export const catKey = (category) => category.toLowerCase().replace(/[^a-z]/g, "");

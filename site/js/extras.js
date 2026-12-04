@@ -591,7 +591,7 @@ const resume = {
   category: "Text",
   icon: "✓",
   render(root) {
-    root.innerHTML = `<div class="stack"><p>This is a simple rule-based check, not a hiring prediction. Review suggestions in context; they may not fit every role.</p><div class="field"><label for="resume-input">Resume text</label><textarea id="resume-input" placeholder="Paste your resume text here"></textarea></div><div class="metric"><span>Heuristic score</span><strong id="resume-score">—</strong></div><div><div class="output-head"><h3>Line-by-line suggestions</h3>${copyButton("resume-output")}</div><div id="resume-output" class="result-box">Paste text to see suggestions.</div></div></div>`;
+    root.innerHTML = `<div class="stack"><p>This is a simple rule-based check, not a hiring prediction. Review suggestions in context; they may not fit every role.</p><div class="field"><label for="resume-input">Resume text</label><textarea id="resume-input" placeholder="Paste your resume text here"></textarea></div><div class="metric"><span>Heuristic score</span><strong id="resume-score">—</strong></div><div><div class="output-head"><h2 class="sub">Line-by-line suggestions</h2>${copyButton("resume-output")}</div><div id="resume-output" class="result-box">Paste text to see suggestions.</div></div></div>`;
     function run() {
       let text = $(root, "#resume-input").value,
         lines = text
