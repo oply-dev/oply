@@ -252,14 +252,28 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
-document.getElementById("theme-toggle").addEventListener("click", () => {
-  const current =
+const themeToggle = document.getElementById("theme-toggle");
+const colorSchemeQuery = matchMedia("(prefers-color-scheme: dark)");
+function currentTheme() {
+  return (
     document.documentElement.dataset.theme ||
-    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  const next = current === "dark" ? "light" : "dark";
+    (colorSchemeQuery.matches ? "dark" : "light")
+  );
+}
+function syncThemeToggle() {
+  const next = currentTheme() === "dark" ? "light" : "dark";
+  const label = `Switch to ${next} theme`;
+  themeToggle.setAttribute("aria-label", label);
+  themeToggle.setAttribute("title", label);
+}
+themeToggle.addEventListener("click", () => {
+  const next = currentTheme() === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
   try {
     localStorage.setItem("oply-theme", next);
   } catch (e) {}
+  syncThemeToggle();
 });
+colorSchemeQuery.addEventListener("change", syncThemeToggle);
+syncThemeToggle();
 route();
