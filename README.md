@@ -1,5 +1,7 @@
 # Oply
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/oply-dev/oply/badge)](https://scorecard.dev/viewer/?uri=github.com/oply-dev/oply)
+
 Oply is a set of free, private tools that run entirely in your browser. Nothing you enter is uploaded, and the site does no tracking.
 
 Live site: [https://oply.dev](https://oply.dev)
