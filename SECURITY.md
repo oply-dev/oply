@@ -6,7 +6,9 @@ Only the latest commit on the default branch (`main`) is supported.
 
 ## Reporting a vulnerability
 
-Please report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/oply-dev/oply/security/advisories/new).
+Please report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/oply-dev/oply/security/advisories/new). That is the preferred channel.
+
+If you cannot use GitHub, you can also email sam@oply.dev.
 
 Do not open a public issue for a vulnerability.
 
