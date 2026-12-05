@@ -89,4 +89,5 @@ oply.dev counts page views so we can see which tools are used. It is built to ke
 - It does nothing on localhost, on oply.surge.sh, when Do Not Track or Global Privacy Control is on, or for any name that is not in the catalogue.
 - `worker/visits.mjs` is a Cloudflare Worker on `oply.dev/_v`. It rejects anything that is not on the allowlist, adds the country from Cloudflare, and adds one to a daily counter in D1 (`worker/schema.sql`: day, page, country, referrer host, kind, count; daily totals only: no time of day and no per-visit record). No cookies, no IDs, no IP address is read or stored, and the content-security-policy stays `'self'` only.
 - `GET /_v/stats?days=7` returns totals (per day, page, referrer host, country) to the site owner only, with a secret bearer key held in the Worker; the key is not in this repository.
+- The Worker also passes the home page through with `Cache-Control: no-transform`, so Cloudflare never injects its own Web Analytics script into the HTML. The page loads nothing from another server.
 - Cloudflare's own zone analytics count requests at the edge without any script on the page.

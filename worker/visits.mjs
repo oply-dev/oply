@@ -78,9 +78,20 @@ async function stats(request, env, url) {
   });
 }
 
+// The home page passes through unchanged except for "Cache-Control: no-transform".
+// That tells Cloudflare not to rewrite the HTML, so its optional Web Analytics script
+// is never added to the page: the site loads nothing from another server.
+async function page(request) {
+  const res = await fetch(request);
+  const headers = new Headers(res.headers);
+  headers.set("Cache-Control", [headers.get("Cache-Control"), "no-transform"].filter(Boolean).join(", "));
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if ((url.pathname === "/" || url.pathname === "/index.html") && (request.method === "GET" || request.method === "HEAD")) return page(request);
     if (url.pathname === "/_v/stats") return stats(request, env, url);
     if (url.pathname !== "/_v") return reply(404);
     if (request.method !== "POST") return reply(405);

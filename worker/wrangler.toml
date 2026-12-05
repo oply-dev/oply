@@ -4,7 +4,11 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 
 # STATS_KEY is a secret (wrangler secret put STATS_KEY); it unlocks GET /_v/stats.
-routes = [{ pattern = "oply.dev/_v*", zone_name = "oply.dev" }]
+routes = [
+  { pattern = "oply.dev/_v*", zone_name = "oply.dev" },
+  { pattern = "oply.dev/", zone_name = "oply.dev" },
+  { pattern = "oply.dev/index.html", zone_name = "oply.dev" },
+]
 
 [[d1_databases]]
 binding = "DB"
