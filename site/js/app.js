@@ -1,9 +1,13 @@
 // Oply shell: routing, home, the tool page, search, the command palette,
 // theme, toasts and shortcuts. Tool logic lives in the tool modules and is
 // loaded the first time a tool is opened.
-import { esc, setupCopy, toast } from "./common.js";
+import { esc, setupCopy, copyButton, toast } from "./common.js";
 import { TOOLS, SOON, CATEGORIES, catKey } from "./tools.js";
 import { track } from "./visits.js";
+import "./ai/index.js";
+import { openPanel } from "./ai/panel.js";
+import { handleCallback } from "./ai/oauth.js";
+import { attachAssist } from "./ai/assist.js";
 
 const REPO = "https://github.com/oply-dev/oply";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -433,9 +437,12 @@ function toolView(id) {
     }
   };
   let impl = null;
+  let assistCleanup = null;
   function start() {
+    assistCleanup?.();
     panel.replaceChildren();
     dispose = impl.render(panel);
+    assistCleanup = attachAssist(tool.id, panel);
     panel.classList.toggle("has-io", !!$(":scope > .io", panel));
   }
   document.addEventListener("keydown", onKey);
@@ -445,6 +452,7 @@ function toolView(id) {
     alive = false;
     clearTimeout(pulse);
     document.removeEventListener("keydown", onKey);
+    assistCleanup?.();
     if (typeof copyCleanup === "function") copyCleanup();
     if (typeof dispose === "function") dispose();
   };
@@ -470,13 +478,27 @@ function privacy() {
     <nav class="crumbs" aria-label="Breadcrumb"><a class="back-link" href="#/">All tools</a></nav>
     <header class="tool-header"><span class="tile tile--xl tile--ghost" data-len="3" aria-hidden="true">( )</span><div><h1 tabindex="-1">Privacy</h1><p>What Oply knows about a visit, which is very little.</p></div></header>
     <div class="tool-panel stack">
-      <section><h2>Your files and text stay on your device</h2><p>Every tool runs in your browser. What you type, paste or open in a tool is never uploaded.</p></section>
+      <section><h2>Your files and text stay on your device</h2><p>Core tools run in your browser. Optional AI features send only text you submit directly to your chosen provider; Oply never sees your keys.</p></section>
       <section><h2>What Oply counts</h2><p>On <b>oply.dev</b>, the browser sends one small message to the same site each time a page opens. It says which page it was (the home page or the name of a tool), whether it was the first page of the visit, and, on the first page, the host name of the site that linked here. The server adds the country that the connection comes from and keeps one counter row. The counter keeps daily totals, with no time of day. That is all, and it is how Oply learns which tools are used. oply.dev is served through Cloudflare, which handles connections as any web host does and reports aggregate request totals. The site owner reads only totals: per day, per page, per referring site and per country.</p></section>
-      <section><h2>What Oply does not do</h2><ul><li>No cookies, and nothing is stored in your browser to recognise you later.</li><li>No IDs, no fingerprinting and no tracking across visits or sites.</li><li>Your IP address is not stored, and the counter does not log it.</li><li>No third-party scripts, and no request to any server other than oply.dev.</li><li>The counter is off when your browser sends Do Not Track or Global Privacy Control, and on copies that are not served from oply.dev.</li></ul></section>
-      <section><h2>Check it yourself</h2><p>Open your browser’s network panel. You will see requests to this site only, and a small <code>/_v</code> request on oply.dev. The code for it is in <a href="https://github.com/oply-dev/oply" rel="noopener noreferrer">the repository</a>: <code>site/js/visits.js</code> and <code>worker/visits.mjs</code>.</p></section>
+      <section><h2>What Oply does not do</h2><ul><li>No tracking cookies or stored IDs. AI credentials are stored only when you connect, in this tab or on this device if you choose Remember.</li><li>No IDs, no fingerprinting and no tracking across visits or sites.</li><li>Your IP address is not stored, and the counter does not log it.</li><li>No third-party scripts. Optional AI requests go directly to your chosen provider when you use them.</li><li>The counter is off when your browser sends Do Not Track or Global Privacy Control, and on copies that are not served from oply.dev.</li></ul></section>
+      <section><h2>Check it yourself</h2><p>Open your browser’s network panel. Before using optional AI features, you will see requests to this site only, including a small <code>/_v</code> request on oply.dev. The code for it is in <a href="https://github.com/oply-dev/oply" rel="noopener noreferrer">the repository</a>: <code>site/js/visits.js</code> and <code>worker/visits.mjs</code>.</p></section>
     </div>
   </div>`;
   arrive(app.firstElementChild);
+}
+
+function aiPage() {
+  document.title = "Use your own AI — Oply";
+  const config = '{"mcpServers":{"oply":{"command":"npx","args":["-y","oply-bridge","mcp"]}}}';
+  app.innerHTML = `<div class="tool-page is-narrow licenses-page view"><nav class="crumbs" aria-label="Breadcrumb"><a class="back-link" href="#/">All tools</a></nav><header class="tool-header"><div><h1 tabindex="-1">Use your own AI</h1><p>Connect a provider for optional assistance and the JavaScript API.</p></div></header><div class="tool-panel stack ai-page">
+  <section><h2>What it does</h2><p>Use AI assist in regex, cron, JSON and diff, or call your connection from JavaScript.</p><button class="button primary" type="button" id="ai-page-open">Connect your AI</button></section>
+  <section><h2>Options</h2><p>Sign in with OpenRouter, or paste a key for Anthropic, OpenAI, xAI or Google Gemini. Use Ollama locally: start it with <code>OLLAMA_ORIGINS=https://oply.dev ollama serve</code>. For the macOS app, run <code>launchctl setenv OLLAMA_ORIGINS https://oply.dev</code> and restart Ollama.</p><p>Use my subscription: run <code>npx oply-bridge</code> and pair with its code. Until the npm release is out, run it from the source instead: <code>git clone https://github.com/oply-dev/oply</code>, then <code>node oply/bridge/bin/oply-bridge.mjs</code> (Node 18 or later, no dependencies). It uses your own logged-in Claude Code or Codex CLI on your machine under each provider’s terms, with the CLI’s tools turned off so it can only answer in text. The Grok CLI is opt-in with <code>npx oply-bridge --enable-grok</code>, because Oply could not confirm that its tools can be turned off. The bridge listens only on 127.0.0.1, accepts only this site, and its pairing ends after 12 hours or when you press Forget.</p></section>
+  <section><h2>Privacy</h2><p>The core tools never use AI and stay on your device. AI features are off until you connect, and they send only the text you submit, directly from your browser to the provider you chose. Your key is kept in this tab (or on this device if you tick Remember) and is never sent to Oply.</p></section>
+  <section><h2>JavaScript API</h2><p>Use <code>window.oply.ai.ask</code>, <code>status()</code>, <code>connected()</code> and <code>open()</code>.</p>${copyButton('ai-example')}<pre id="ai-example">await window.oply.ai.ask("Explain this regex: ^a+$", { system: "Be brief." })</pre></section>
+  <section><h2>MCP</h2><p>Run <code>npx oply-bridge mcp</code>. Available tools: json_format, json_validate, regex_test, base64, hash, uuid, jwt_decode, cron_explain.</p><h3>Claude Desktop (claude_desktop_config.json)</h3>${copyButton('ai-claude')}<pre id="ai-claude"></pre><h3>Cursor (.cursor/mcp.json)</h3>${copyButton('ai-cursor')}<pre id="ai-cursor"></pre><h3>Claude Code</h3>${copyButton('ai-code')}<pre id="ai-code">claude mcp add oply -- npx -y oply-bridge mcp</pre><h3>Grok</h3>${copyButton('ai-grok')}<pre id="ai-grok">grok mcp add oply -- npx -y oply-bridge mcp</pre></section></div></div>`;
+  $('#ai-claude').textContent = config; $('#ai-cursor').textContent = config;
+  $('#ai-page-open').addEventListener('click', () => openPanel());
+  cleanup = setupCopy(app.firstElementChild); arrive(app.firstElementChild);
 }
 
 function licenses() {
@@ -529,7 +551,8 @@ function route() {
   cleanup = null;
   const hash = location.hash;
   const match = hash.match(/^#\/tool\/([^/?]+)/);
-  if (/^#\/licenses\/?(?:[?]|$)/.test(hash)) licenses();
+  if (/^#\/ai\/?(?:[?]|$)/.test(hash)) aiPage();
+  else if (/^#\/licenses\/?(?:[?]|$)/.test(hash)) licenses();
   else if (/^#\/kit\/?(?:[?]|$)/.test(hash)) kit();
   else if (/^#\/privacy\/?(?:[?]|$)/.test(hash)) privacy();
   else if (match) {
@@ -583,6 +606,7 @@ const commands = () => [
       toast(slashOn ? "The / shortcut is on" : "The / shortcut is off");
     },
   },
+  { id: "ai", name: "Use your own AI", meta: "About", glyph: "ai", run: go("#/ai") },
   { id: "licenses", name: "License details", meta: "About", glyph: "mit", run: go("#/licenses") },
   { id: "kit", name: "Component kit", meta: "About", glyph: "kit", run: go("#/kit") },
   {
@@ -753,7 +777,7 @@ for (const [type, on] of [["dragenter", true], ["dragover", true], ["dragleave",
     if (e.target.matches?.('input[type="file"]')) e.target.classList.toggle("is-dragover", on);
   });
 
-route();
+handleCallback().then((signedIn) => { route(); if (signedIn) openPanel("Signed in with OpenRouter. Pick a model."); }).catch(() => { route(); openPanel("OpenRouter sign-in failed."); });
 
 // ── After first paint ───────────────────────────────────────────────────────
 // Offline: the service worker stores the site's own files after the first

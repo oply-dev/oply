@@ -1,0 +1,35 @@
+{
+  "name": "oply-bridge",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "oply-bridge": "bin/oply-bridge.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oply-dev/oply",
+    "directory": "bridge"
+  },
+  "homepage": "https://oply.dev/#/ai",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "oply",
+    "bridge",
+    "mcp",
+    "claude",
+    "codex",
+    "grok"
+  ]
+}

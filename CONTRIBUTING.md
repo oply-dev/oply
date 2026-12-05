@@ -6,7 +6,7 @@ Thank you for wanting to help. Pull requests and issues are welcome.
 
 - Tools must run entirely in the browser. Do not upload user data, call remote APIs, or add tracking.
 - Do not add outbound links from the site. The one exception is this repository on GitHub (the source and "Star on GitHub" links).
-- No requests to other servers at runtime: no web fonts from a CDN, no third-party analytics, no third-party scripts. Self-host anything the site needs. The only counting is the anonymous same-origin page counter described in the README (`site/js/visits.js`); do not add cookies, stored IDs or fingerprinting to it.
+- Optional AI requests must be explicitly initiated and go directly to the chosen provider; core tools stay local and Oply never sees keys. No other external runtime requests: no web fonts from a CDN, no third-party analytics, no third-party scripts. Self-host anything the site needs. The only counting is the anonymous same-origin page counter described in the README (`site/js/visits.js`); do not add cookies, stored IDs or fingerprinting to it.
 - Keep it accessible: full keyboard use, visible focus, labels on every control, WCAG 2.2 AA contrast in both themes, and nothing that moves when the visitor asks for reduced motion.
 - A new tool needs one line in `site/js/tools.js` as well as its module entry. See "Adding a tool" in the README.
 - Keep new dependencies permissive (MIT, Apache-2.0, BSD, or similar) and record them in `THIRD_PARTY_LICENSES.txt`.

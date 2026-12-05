@@ -12,6 +12,13 @@ const FILES = [
   "css/app.css",
   "fonts/oply-display.woff2",
   "js/app.js",
+  "js/ai/providers.js",
+  "js/ai/store.js",
+  "js/ai/oauth.js",
+  "js/ai/panel.js",
+  "js/ai/index.js",
+  "js/ai/assist.js",
+
   "js/tools.js",
   "js/common.js",
   "js/belt.js",

@@ -898,3 +898,15 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .redact-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .redact-stage { display: grid; place-items: center; min-block-size: 200px; padding: var(--s-2); border: 1px dashed var(--edge); border-radius: var(--r-2); background: var(--surface-2); }
 .redact-stage canvas { display: block; max-inline-size: 100%; block-size: auto; cursor: crosshair; touch-action: none; }
+
+/* Optional AI connection and assistance */
+.ai-dot { display: none; width: .5rem; height: .5rem; margin-left: .35rem; border-radius: 50%; background: currentColor; }
+.ai-connected .ai-dot { display: inline-block; }
+.ai-dialog { width: min(42rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 0; border: 1px solid var(--edge); border-radius: 1rem; color: var(--ink); background: var(--surface); }
+.ai-dialog::backdrop { background: rgb(0 0 0 / .65); }
+.ai-panel { padding: 1.5rem; }
+.ai-panel fieldset { border: 1px solid var(--edge); border-radius: .6rem; padding: 1rem; }
+.ai-providers { display: grid; gap: .6rem; }
+.ai-providers label { display: block; }
+.ai-assist { margin-top: 1.5rem; padding: 1rem; border: 1px solid var(--edge); border-radius: .75rem; }
+.ai-page pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

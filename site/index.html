@@ -2,13 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-V+tZOhvK17bQNRYuZp1RABSZAV8h7lr9oHK6JFq3vPU=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' data: blob:; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-V+tZOhvK17bQNRYuZp1RABSZAV8h7lr9oHK6JFq3vPU=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' data: blob: https://openrouter.ai https://api.anthropic.com https://api.openai.com https://api.x.ai https://generativelanguage.googleapis.com http://localhost:11434 http://127.0.0.1:11434 http://127.0.0.1:47821; worker-src 'self' blob:; media-src 'self' data: blob:; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#12162b">
-  <meta name="description" content="Oply is a free, open-source set of small tools that run entirely in your browser. No sign-up, no uploads, no cookies, and it works offline.">
+  <meta name="description" content="Oply is a free, open-source set of local browser tools with optional AI assistance.">
   <meta property="og:title" content="Oply — useful tools, right here">
-  <meta property="og:description" content="Free, open-source tools that run entirely in your browser. Your files and text never leave your device.">
+  <meta property="og:description" content="Free, open-source local tools with optional AI assistance.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23ffd45c'/%3E%3Cpath d='M23.7 12.9A8.5 8.5 0 1 1 18.2 8.3' fill='none' stroke='%23131834' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='8.2' r='2.3' fill='%23131834'/%3E%3C/svg%3E">
   <title>Oply — useful tools, right here</title>
   <link rel="preload" href="fonts/oply-display.woff2" as="font" type="font/woff2" crossorigin>
@@ -42,6 +43,7 @@
         <span class="jump-label">Jump to a tool</span>
         <kbd aria-hidden="true"><span data-mod>Ctrl</span>K</kbd>
       </button>
+      <button class="button small" id="ai-button" type="button" aria-label="Connect your AI" aria-haspopup="dialog">AI<span class="ai-dot" aria-hidden="true"></span></button>
       <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch color theme">
         <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
         <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg>
@@ -70,6 +72,7 @@
         <a href="THIRD_PARTY_LICENSES.txt">Third-party licenses</a>
         <a href="#/licenses">License details</a>
         <a href="#/privacy">Privacy</a>
+        <a href="#/ai">Use your own AI</a>
         <a href="#/kit">Component kit</a>
       </p>
       <p class="footer-meta footer-contact">Contact: <a href="mailto:hello@oply.dev">hello@oply.dev</a> · Security reports: <a href="mailto:sam@oply.dev">sam@oply.dev</a></p>
@@ -96,7 +99,7 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
           <h1 id="hero-title">Useful tools,<br>right here.</h1>
-          <p class="hero-promise"><strong>Your files and text never leave your browser.</strong> No sign-up, no uploads, no cookies, and every tool keeps working offline.</p>
+          <p class="hero-promise"><strong>Core tools keep your files and text in your browser.</strong> Optional AI features send submitted text to your chosen provider.</p>
         </div>
         <figure class="belt-stage" id="belt-stage">
           <figcaption>This belt has only one side. So does Oply: yours.</figcaption>
@@ -125,7 +128,7 @@
         <section class="trust" id="trust" aria-labelledby="trust-title">
           <div>
             <h2 id="trust-title">Your data stays in your browser</h2>
-            <p class="trust-proof" id="trust-proof">Every file this page uses comes from this site, and it talks to no other server. Open your browser’s network panel and check.</p>
+            <p class="trust-proof" id="trust-proof">Core tools stay local. Optional AI features send only the text you submit to your chosen provider. Oply never sees your keys.</p>
           </div>
           <ul class="trust-points">
             <li>
@@ -202,7 +205,7 @@
           <li><kbd data-mod>Ctrl</kbd><kbd>K</kbd> Jump to another tool</li>
         </ul>
         <button class="button small" type="button" data-action="reset">Reset tool</button>
-        <p class="tool-note">Runs in your browser. What you type or open here never leaves this device. <span class="license-badge">MIT License</span><span data-slot="libraries"></span></p>
+        <p class="tool-note">Core tools run in your browser. Optional AI assist sends submitted text to your chosen provider. <span class="license-badge">MIT License</span><span data-slot="libraries"></span></p>
       </footer>
     </article>
   </template>
