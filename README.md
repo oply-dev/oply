@@ -8,9 +8,9 @@ Live site: [https://oply.dev](https://oply.dev)
 
 ![Oply home](docs/screenshot.png)
 
-## 51 tools
+## 53 tools
 
-- **Privacy (5):** Password generator, Hash generator, What my browser reveals, Temporary / local notes, Image EXIF viewer & stripper.
+- **Privacy (7):** Password generator, Hash generator, What my browser reveals, Temporary / local notes, Image EXIF viewer & stripper, Hidden character scanner, Image redactor.
 - **Images (3):** Image compressor & resizer, Simple whiteboard, Color picker & converter.
 - **PDF (4):** PDF merge, PDF split & extract, Images to PDF, Image to text OCR.
 - **Developer (12):** JSON formatter & validator, Base64 encoder / decoder, JWT decoder, Regex tester, UUID generator, URL encoder & parser, Unix timestamp converter, QR code generator, Cron expression explainer, chmod calculator, IPv4 subnet calculator, App alternatives finder.

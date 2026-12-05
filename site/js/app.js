@@ -28,6 +28,7 @@ const loaders = {
   labs2: () => import("./labs2.js").then((m) => m.labTools2),
   motion: () => import("./motion.js").then((m) => m.motionTools),
   extras: () => import("./extras.js").then((m) => m.extraTools),
+  more: () => import("./more.js").then((m) => m.moreTools),
 };
 const loadTool = (tool) =>
   loaders[tool.module]().then((list) => list.find((item) => item.id === tool.id));

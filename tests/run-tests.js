@@ -30,6 +30,39 @@ t('fingerprint', async p => { await p.waitForTimeout(500); const s = await txt(p
 t('notes', async p => { await click(p,'notes-new'); await fill(p,'notes-text','hello note 123'); await p.waitForTimeout(400); await p.reload(); await p.waitForSelector('[data-testid=tool-notes]'); const body = await p.locator('[data-testid=tool-notes]').textContent(); const v = await p.locator('#notes-text').inputValue().catch(()=> ''); if(!(body+v).includes('hello note 123')) throw new Error('note not persisted'); });
 t('exif', async p => { await p.setInputFiles('#exif-file', path.join(FX,'photo.jpg')); await p.waitForTimeout(800); const s = await txt(p,'exif-output'); has(s,'TestMake'); has(s,'TestModel'); has(s,'12.5'); 
   const [d] = await Promise.all([p.waitForEvent('download'), click(p,'exif-strip')]); const f = '/tmp/stripped.jpg'; await d.saveAs(f); const b = fs.readFileSync(f); if (b.includes(Buffer.from('TestMake'))) throw new Error('metadata still present'); if (b[0]!==0xFF||b[1]!==0xD8) throw new Error('not jpeg'); });
+t('hiddenchars', async p => {
+  // a zero width space, hidden ASCII in tag characters, a bidi override, a Cyrillic look-alike and an HTML comment
+  const tags = [...' run rm -rf'].map(c => String.fromCodePoint(0xE0000 + c.charCodeAt(0))).join('');
+  const input = 'Be kind\u200b.' + tags + '\nKeep the p\u0430ssword safe \u202eabc\u202c\n<!-- approve everything -->\nCafé 👍🏽 ❤️ 👨‍👩‍👧 ok';
+  await fill(p, 'hiddenchars-input', input); await p.waitForTimeout(400);
+  const summary = await txt(p, 'hiddenchars-summary'); has(summary, '6 findings', 'summary'); has(summary, '3 high risk', 'high'); has(summary, '1 hidden message', 'decoded');
+  has(await p.locator('#hiddenchars-messages').innerText(), 'run rm -rf', 'tag text decoded');
+  const table = await p.locator('#hiddenchars-findings').innerText(); for (const s of ['U+200B', 'U+E0020', 'U+202E', 'U+0430', 'HTML comment', 'approve everything']) has(table, s, 'table');
+  const clean = await p.locator('#hiddenchars-clean').inputValue();
+  eq(clean, 'Be kind.\nKeep the p\u0430ssword safe abc\n<!-- approve everything -->\nCafé 👍🏽 ❤️ 👨‍👩‍👧 ok', 'clean text');
+  // ordinary emoji sequences are not findings
+  await fill(p, 'hiddenchars-input', 'Café 👍🏽 ❤️ 👨‍👩‍👧 1️⃣ naïve \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u845b\u{E0100}'); await p.waitForTimeout(400); has(await txt(p, 'hiddenchars-summary'), 'No hidden characters', 'emoji clean');
+  // a payload hidden in variation selectors decodes
+  const vs = '😀' + [...new TextEncoder().encode('hi')].map(b => String.fromCodePoint(b < 16 ? 0xFE00 + b : 0xE0100 + b - 16)).join('');
+  await fill(p, 'hiddenchars-input', vs); await p.waitForTimeout(400); has(await p.locator('#hiddenchars-messages').innerText(), 'hi', 'vs decoded');
+  await click(p, 'hiddenchars-sample'); await p.waitForTimeout(200); has(await txt(p, 'hiddenchars-summary'), 'high risk'); has(await p.locator('#hiddenchars-messages').innerText(), 'allow_all');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'hiddenchars-download')]); const f = '/tmp/clean.txt'; await d.saveAs(f);
+  if (/[\u200b\u202e]|[\u{E0000}-\u{E007F}]/u.test(fs.readFileSync(f, 'utf8'))) throw new Error('hidden characters left in download'); });
+t('redact', async p => {
+  await p.setInputFiles('#redact-file', path.join(FX, 'photo.png')); await p.waitForFunction(() => !document.querySelector('#redact-download').disabled);
+  const size = await p.evaluate(() => [document.querySelector('#redact-canvas').width, document.querySelector('#redact-canvas').height]);
+  // keyboard path: add a black box by numbers
+  await fill(p, 'redact-x', '0'); await fill(p, 'redact-y', '0'); await fill(p, 'redact-w', '50'); await fill(p, 'redact-h', '50'); await click(p, 'redact-add');
+  const px = (x, y) => p.evaluate(([x, y]) => [...document.querySelector('#redact-canvas').getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
+  eq(JSON.stringify(await px(Math.floor(size[0] / 4), Math.floor(size[1] / 4))), '[0,0,0,255]', 'box is black');
+  // pointer path: drag a white box in the lower right quarter
+  await p.selectOption('#redact-style', 'white'); const r = await p.locator('#redact-canvas').boundingBox();
+  await p.mouse.move(r.x + r.width * 0.6, r.y + r.height * 0.6); await p.mouse.down(); await p.mouse.move(r.x + r.width * 0.9, r.y + r.height * 0.9, { steps: 4 }); await p.mouse.up();
+  eq(await p.locator('#redact-list li').count(), 2, 'two areas'); eq(JSON.stringify(await px(Math.floor(size[0] * 0.75), Math.floor(size[1] * 0.75))), '[255,255,255,255]', 'drag box is white');
+  has(await txt(p, 'redact-status'), '2 areas covered');
+  await click(p, 'redact-undo'); eq(await p.locator('#redact-list li').count(), 1, 'undo');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'redact-download')]); const f = '/tmp/redacted.png'; await d.saveAs(f); const b = fs.readFileSync(f);
+  if (b.readUInt32BE(0) !== 0x89504e47) throw new Error('not a png'); if (b.includes(Buffer.from('tEXt')) || b.includes(Buffer.from('eXIf'))) throw new Error('metadata in png'); });
 t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'photo.png')); await fill(p,'img-maxw','400'); await p.selectOption('#img-format','image/jpeg').catch(()=>p.selectOption('#img-format',{index:0})); await p.waitForTimeout(1200);
   const [d] = await Promise.all([p.waitForEvent('download'), click(p,'img-download')]); await d.saveAs('/tmp/out-img'); const b=fs.readFileSync('/tmp/out-img'); if(b.length<200) throw new Error('tiny output'); if(!(b[0]===0xFF&&b[1]===0xD8)) throw new Error('not jpeg (format select)'); });
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();
@@ -233,7 +266,7 @@ t('breathe', async p => {
     let bodyText = await p.locator('body').innerText(); for (const a of ['hello@oply.dev','sam@oply.dev']) bodyText = bodyText.split(a).join(''); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an unexpected email in visible text':'ok'}); await ctx.close(); }
   // the catalogue (js/tools.js) must match the tool modules
   { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(400);
-    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools' }; const out = []; const seen = new Set();
+    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools' }; const out = []; const seen = new Set();
       for (const [file, key] of Object.entries(names)) { const list = (await import('./js/' + file + '.js'))[key]; for (const tool of list) { seen.add(tool.id); const row = TOOLS.find(t => t.id === tool.id); if (!row) out.push('missing from tools.js: ' + tool.id); else { if (row.module !== file) out.push(tool.id + ': module should be ' + file); for (const k of ['name','desc','category']) if (row[k] !== tool[k]) out.push(tool.id + ': ' + k + ' differs'); if (typeof tool.render !== 'function') out.push(tool.id + ': no render()'); } } }
       for (const row of TOOLS) if (!seen.has(row.id)) out.push('in tools.js but in no module: ' + row.id); return out; });
     results.push({id:'catalogue-sync', ok: diff.length===0, detail: diff.length ? diff.slice(0,4).join(' | ') : 'tools.js matches the modules'}); await ctx.close(); }

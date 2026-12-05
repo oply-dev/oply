@@ -27,6 +27,7 @@ const FILES = [
   "js/labs2.js",
   "js/motion.js",
   "js/extras.js",
+  "js/more.js",
   "LICENSE",
   "THIRD_PARTY_LICENSES.txt",
 ];

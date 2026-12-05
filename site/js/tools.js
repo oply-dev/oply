@@ -62,6 +62,8 @@ export const TOOLS = [
   t("fingerprint", "What my browser reveals", "See the small details your browser shares with websites.", "Privacy", "o_o", "privacy", "user agent tracking fingerprint"),
   t("notes", "Temporary / local notes", "Jot things down and keep them on this device.", "Privacy", "txt", "privacy", "scratchpad memo"),
   t("exif", "Image EXIF viewer & stripper", "Inspect image metadata and remove it before sharing.", "Privacy", "f/2", "privacy", "gps photo location"),
+  t("hiddenchars", "Hidden character scanner", "Find invisible characters and hidden instructions in prompts and agent rule files.", "Privacy", "⍰", "more", "zero width unicode tag bidi prompt injection agents.md claude.md cursorrules homoglyph"),
+  t("redact", "Image redactor", "Black out or pixelate private parts of a screenshot, then save a clean copy.", "Privacy", "▇", "more", "censor blur hide screenshot pixelate black box"),
 
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),
