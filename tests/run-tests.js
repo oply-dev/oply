@@ -255,6 +255,66 @@ t('breathe', async p => {
   { const ctx = await browser.newContext({ reducedMotion: 'reduce' }); const p = await ctx.newPage(); let ok = false, detail = '';
     try { await p.goto(base); await p.locator('#belt-stage').focus(); await p.keyboard.press('ArrowRight'); const first = await p.locator('#belt-stage [aria-live]').textContent(); await p.keyboard.press('ArrowRight'); const second = await p.locator('#belt-stage [aria-live]').textContent(); await p.keyboard.press('Enter'); await p.waitForSelector('[data-testid^=tool-]', {timeout:5000}); const hash = await p.evaluate(() => location.hash); ok = !!first && !!second && first !== second && hash.startsWith('#/tool/'); detail = `${first} -> ${second}, ${hash}`; } catch (e) { detail = e.message.split('\n')[0]; }
     results.push({id:'belt-keyboard', ok, detail}); await ctx.close(); }
+  // anonymous visit counting: the worker accepts only allowlisted names, the page sends only those, same-origin, and never when opted out
+  { const detail = []; let ok = true; const check = (c, m) => { if (!c) { ok = false; detail.push(m); } };
+    try {
+      const { pathToFileURL } = require('url');
+      const worker = await import(pathToFileURL(path.join(__dirname, '..', 'worker', 'visits.mjs')).href);
+      const tools = await import(pathToFileURL(path.join(__dirname, '..', 'site', 'js', 'tools.js')).href);
+      const ids = tools.TOOLS.map(t => t.id).sort();
+      check(JSON.stringify(ids) === JSON.stringify(worker.ROUTES.filter(r => r !== 'home').sort()) && worker.ROUTES.includes('home'), 'worker allowlist differs from tools.js');
+      const rows = []; const env = { STATS_KEY: 'test-key-123', DB: { prepare: sql => ({ bind: (...a) => ({ run: async () => { if (!/ON CONFLICT/.test(sql)) throw new Error('not an upsert'); rows.push(a); }, all: async () => ({ results: [{ sql: sql.slice(0, 20), since: a[0] }] }), first: async () => { const seen = rows.filter(r => r[0] === a[0] && r[3] === a[1]).length; return { known: seen, total: new Set(rows.filter(r => r[0] === a[0]).map(r => r[3])).size + (env.__more || 0) }; } }) }) } };
+      const post = (body, headers = {}, method = 'POST', pathname = '/_v') => worker.default.fetch(new Request('https://oply.dev' + pathname, { method, headers: { 'Content-Type': 'text/plain', Origin: 'https://oply.dev', 'Sec-Fetch-Site': 'same-origin', ...headers }, body: method === 'POST' ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined }), env);
+      check((await post({ r: 'json', k: 'view' })).status === 204 && rows.length === 1 && rows[0][1] === 'json' && rows[0][2] === 'XX' && /^\d{4}-\d{2}-\d{2}$/.test(rows[0][0]), 'valid beacon not stored');
+      check((await post({ r: 'home', k: 'load', ref: 'news.example.org' })).status === 204 && rows[1][3] === 'news.example.org', 'referrer host not kept');
+      check((await post({ r: 'home', k: 'load', ref: 'https://evil.example/a?b=1' })).status === 204 && rows[2][3] === '', 'a full URL referrer was kept');
+      const before = rows.length;
+      for (const bad of [{ r: 'admin', k: 'view' }, { r: '../json', k: 'view' }, { r: 'json', k: 'other' }, { r: ['json'], k: 'view' }, { k: 'view' }, 'not json', '[]', 'x'.repeat(600)]) { const st = (await post(bad)).status; check(st >= 400 && st < 500, 'accepted ' + JSON.stringify(bad).slice(0, 30)); }
+      check((await post({ r: 'json', k: 'view' }, { Origin: 'https://evil.example' })).status === 403, 'foreign origin accepted');
+      const noHeaders = await worker.default.fetch(new Request('https://oply.dev/_v', { method: 'POST', body: JSON.stringify({ r: 'json', k: 'view' }) }), env);
+      check(noHeaders.status === 403, 'a request with no Origin or Sec-Fetch-Site was accepted');
+      check((await post({ r: 'json', k: 'view' }, { 'Sec-Fetch-Site': 'cross-site' })).status === 403, 'cross-site accepted');
+      check((await post({ r: 'json', k: 'view' }, {}, 'GET')).status === 405, 'GET accepted');
+      check((await post({ r: 'json', k: 'view' }, {}, 'POST', '/other')).status === 404, 'other path accepted');
+      check((await post({ r: 'json', k: 'view' }, { DNT: '1' })).status === 204 && (await post({ r: 'json', k: 'view' }, { 'Sec-GPC': '1' })).status === 204, 'DNT/GPC not answered');
+      check(rows.length === before, 'rows written for rejected or opted-out requests');
+      for (const hostile of ['192.168.1.5', 'wiki.corp.internal', 'printer.local', 'localhost', 'a.b.123', 'https://x.example/p', 'user@x.example']) { const st = (await post({ r: 'home', k: 'load', ref: hostile })).status; check(st === 204, 'status ' + st); check(rows[rows.length - 1][3] === '', 'private or malformed referrer kept: ' + hostile); }
+      env.__more = 500; await post({ r: 'home', k: 'load', ref: 'brand-new.example.org' }); check(rows[rows.length - 1][3] === 'other', 'distinct referrers per day are not capped'); env.__more = 0;
+      const stat = (h, q = '') => worker.default.fetch(new Request('https://oply.dev/_v/stats' + q, { headers: h }), env);
+      check((await stat({})).status === 401 && (await stat({ Authorization: 'Bearer nope' })).status === 401 && (await stat({ Authorization: 'test-key-123' })).status === 401, 'stats open without the key');
+      check((await worker.default.fetch(new Request('https://oply.dev/_v/stats', { headers: { Authorization: 'Bearer test-key-123' } }), { ...env, STATS_KEY: undefined })).status === 401, 'stats open when no key is set');
+      const good = await stat({ Authorization: 'Bearer test-key-123' }, '?days=3'); const gj = await good.json();
+      check(good.status === 200 && Array.isArray(gj.byDay) && gj.days === 3 && Array.isArray(gj.topRoutes) && !JSON.stringify(gj).match(/ip|cookie/i), 'stats response wrong');
+      check(rows.every(r => r.length === 5 && !r.slice(1).join(' ').match(/\d+\.\d+\.\d+\.\d+/)), 'row has more than day, page, country, referrer, kind');
+    } catch (e) { ok = false; detail.push('worker: ' + e.message.split('\n')[0]); }
+    // in a browser served as https://oply.dev (files from disk, the beacon endpoint recorded)
+    const mime = { html: 'text/html', js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', txt: 'text/plain', json: 'application/json', wasm: 'application/wasm', gz: 'application/gzip' };
+    async function visitor(opts, init, steps) { const ctx = await browser.newContext({ serviceWorkers: 'block', ...opts }); if (init) await ctx.addInitScript(init); const posts = [], headers = [], errs = [];
+      await ctx.route('https://oply.dev/**', async route => { const req = route.request(), u = new URL(req.url());
+        if (u.pathname === '/_v') { posts.push(req.postData()); headers.push(req.headers()); return route.fulfill({ status: 204 }); }
+        let f = u.pathname === '/' ? '/index.html' : u.pathname; const file = path.join(__dirname, '..', 'site', decodeURIComponent(f));
+        if (!file.startsWith(path.join(__dirname, '..', 'site')) || !fs.existsSync(file)) return route.fulfill({ status: 404, body: 'no' });
+        return route.fulfill({ status: 200, body: fs.readFileSync(file), contentType: mime[file.split('.').pop()] || 'application/octet-stream' }); });
+      const p = await ctx.newPage(); p.on('console', m => { if (['error','warning'].includes(m.type()) && !/Service Worker registration blocked/.test(m.text())) errs.push(m.text()); }); p.on('pageerror', e => errs.push(e.message));
+      await steps(p); await p.waitForTimeout(300); const cookies = await ctx.cookies(); const keys = await p.evaluate(() => Object.keys(localStorage).concat(Object.keys(sessionStorage))); await ctx.close(); return { posts: posts.map(x => JSON.parse(x)), raw: posts, headers, errs, cookies, keys }; }
+    try {
+      const go = async (p, hash) => { await p.evaluate(h => { location.hash = h; }, hash); await p.waitForTimeout(250); };
+      const a = await visitor({}, null, async p => { await p.goto('https://oply.dev/', { referer: 'https://news.example.org/some/path?q=1' }); await p.waitForSelector('#tool-search'); await p.waitForTimeout(300); await go(p, '#/tool/json'); await go(p, '#/tool/json?x=1'); await go(p, '#/tool/nope'); await go(p, '#/privacy'); await go(p, '#/licenses'); await go(p, '#/tool/tcp'); await go(p, '#/privacy'); await go(p, '#/tool/tcp'); await go(p, '#/'); });
+      check(JSON.stringify(a.posts) === JSON.stringify([{ r: 'home', k: 'load', ref: 'news.example.org' }, { r: 'json', k: 'view' }, { r: 'tcp', k: 'view' }, { r: 'tcp', k: 'view' }, { r: 'home', k: 'view' }]), 'beacons sent: ' + JSON.stringify(a.posts));
+      check(a.headers.every(h => !h.cookie && h['content-type'].startsWith('text/plain')), 'beacon carried a cookie or non-simple content type');
+      check(a.cookies.length === 0 && a.keys.every(k => k === 'oply-theme'), 'cookies or storage keys: ' + JSON.stringify(a.cookies.map(c => c.name).concat(a.keys)));
+      check(a.errs.length === 0, 'console: ' + a.errs.slice(0, 2).join(' | '));
+      const dnt = await visitor({}, () => Object.defineProperty(navigator, 'doNotTrack', { value: '1' }), async p => { await p.goto('https://oply.dev/'); await p.waitForTimeout(500); await go(p, '#/tool/json'); });
+      check(dnt.posts.length === 0, 'beacon sent with Do Not Track');
+      const gpc = await visitor({}, () => Object.defineProperty(navigator, 'globalPrivacyControl', { value: true }), async p => { await p.goto('https://oply.dev/'); await p.waitForTimeout(500); await go(p, '#/tool/json'); });
+      check(gpc.posts.length === 0, 'beacon sent with Global Privacy Control');
+      const ownRef = await visitor({}, null, async p => { await p.goto('https://oply.dev/#/tool/hash', { referer: 'https://oply.dev/x' }); await p.waitForSelector('[data-testid=tool-hash]'); });
+      check(JSON.stringify(ownRef.posts) === JSON.stringify([{ r: 'hash', k: 'load', ref: '' }]), 'own referrer or direct tool load: ' + JSON.stringify(ownRef.posts));
+      // localhost and any other host: nothing is sent
+      const ctx = await browser.newContext({ serviceWorkers: 'block' }); const p = await ctx.newPage(); const sent = []; p.on('request', r => { if (new URL(r.url()).pathname === '/_v') sent.push(r.url()); });
+      await p.goto(base); await p.waitForTimeout(500); await go(p, '#/tool/json'); await p.waitForTimeout(300); check(sent.length === 0, 'beacon sent from ' + base); await ctx.close();
+    } catch (e) { ok = false; detail.push('browser: ' + e.message.split('\n')[0].slice(0, 200)); }
+    results.push({id:'visit-beacon', ok, detail: ok ? 'worker allowlist enforced; page sends only allowlisted names on oply.dev, none when opted out or off-host; no cookies or IDs' : detail.slice(0, 3).join(' | ')}); }
   // a strict Content-Security-Policy that matches the inline theme script
   { const html = fs.readFileSync(path.join(__dirname, '..', 'site', 'index.html'), 'utf8'); const m = html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/); const policy = m ? m[1] : '';
     const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(x => "'sha256-" + require('crypto').createHash('sha256').update(x[1]).digest('base64') + "'");

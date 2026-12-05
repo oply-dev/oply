@@ -22,6 +22,7 @@ const FILES = [
   "js/images.js",
   "js/pdf.js",
   "js/converters.js",
+  "js/visits.js",
   "js/labs.js",
   "js/labs2.js",
   "js/motion.js",

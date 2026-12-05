@@ -1,0 +1,15 @@
+name = "oply-visits"
+main = "visits.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# STATS_KEY is a secret (wrangler secret put STATS_KEY); it unlocks GET /_v/stats.
+routes = [{ pattern = "oply.dev/_v*", zone_name = "oply.dev" }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oply-visits"
+database_id = "e0bf18af-bee2-40d1-aadf-791b0c65bcca"
+
+[observability]
+enabled = false

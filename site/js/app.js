@@ -3,6 +3,7 @@
 // loaded the first time a tool is opened.
 import { esc, setupCopy, toast } from "./common.js";
 import { TOOLS, SOON, CATEGORIES, catKey } from "./tools.js";
+import { track } from "./visits.js";
 
 const REPO = "https://github.com/oply-dev/oply";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -462,6 +463,21 @@ function toolView(id) {
     });
 }
 
+function privacy() {
+  document.title = "Privacy — Oply";
+  app.innerHTML = `<div class="tool-page is-narrow licenses-page view">
+    <nav class="crumbs" aria-label="Breadcrumb"><a class="back-link" href="#/">All tools</a></nav>
+    <header class="tool-header"><span class="tile tile--xl tile--ghost" data-len="3" aria-hidden="true">( )</span><div><h1 tabindex="-1">Privacy</h1><p>What Oply knows about a visit, which is very little.</p></div></header>
+    <div class="tool-panel stack">
+      <section><h2>Your files and text stay on your device</h2><p>Every tool runs in your browser. What you type, paste or open in a tool is never uploaded.</p></section>
+      <section><h2>What Oply counts</h2><p>On <b>oply.dev</b>, the browser sends one small message to the same site each time a page opens. It says which page it was (the home page or the name of a tool), whether it was the first page of the visit, and, on the first page, the host name of the site that linked here. The server adds the country that the connection comes from and keeps one counter row. The counter keeps daily totals, with no time of day. That is all, and it is how Oply learns which tools are used. oply.dev is served through Cloudflare, which handles connections as any web host does and reports aggregate request totals. The site owner reads only totals: per day, per page, per referring site and per country.</p></section>
+      <section><h2>What Oply does not do</h2><ul><li>No cookies, and nothing is stored in your browser to recognise you later.</li><li>No IDs, no fingerprinting and no tracking across visits or sites.</li><li>Your IP address is not stored, and the counter does not log it.</li><li>No third-party scripts, and no request to any server other than oply.dev.</li><li>The counter is off when your browser sends Do Not Track or Global Privacy Control, and on copies that are not served from oply.dev.</li></ul></section>
+      <section><h2>Check it yourself</h2><p>Open your browser’s network panel. You will see requests to this site only, and a small <code>/_v</code> request on oply.dev. The code for it is in <a href="https://github.com/oply-dev/oply" rel="noopener noreferrer">the repository</a>: <code>site/js/visits.js</code> and <code>worker/visits.mjs</code>.</p></section>
+    </div>
+  </div>`;
+  arrive(app.firstElementChild);
+}
+
 function licenses() {
   document.title = "Licenses — Oply";
   app.innerHTML = `<div class="tool-page is-narrow licenses-page view">
@@ -514,6 +530,7 @@ function route() {
   const match = hash.match(/^#\/tool\/([^/?]+)/);
   if (/^#\/licenses\/?(?:[?]|$)/.test(hash)) licenses();
   else if (/^#\/kit\/?(?:[?]|$)/.test(hash)) kit();
+  else if (/^#\/privacy\/?(?:[?]|$)/.test(hash)) privacy();
   else if (match) {
     let id = "";
     try {
@@ -521,6 +538,7 @@ function route() {
     } catch (e) {}
     toolView(id);
   } else home();
+  track(hash);
   firstRoute = false;
   traversing = false;
 }

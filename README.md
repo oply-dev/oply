@@ -2,7 +2,7 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/oply-dev/oply/badge)](https://scorecard.dev/viewer/?uri=github.com/oply-dev/oply)
 
-Oply is a set of free, private tools that run entirely in your browser. Nothing you enter is uploaded, and the site does no tracking.
+Oply is a set of free, private tools that run entirely in your browser. Nothing you enter is uploaded. The site sets no cookies and loads nothing from other servers; on oply.dev it counts anonymous page views (page name, country and referring host, no IP address and no ID). See [Visit counting](#visit-counting).
 
 Live site: [https://oply.dev](https://oply.dev)
 
@@ -80,3 +80,13 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 Contact: [hello@oply.dev](mailto:hello@oply.dev)
 
 Security reports: [sam@oply.dev](mailto:sam@oply.dev)
+
+## Visit counting
+
+oply.dev counts page views so we can see which tools are used. It is built to keep the site's promises:
+
+- `site/js/visits.js` sends one same-origin `POST /_v` with the page name (the home page or a tool id from the catalogue), `load` or `view`, and on the first page the referring host name only. It uses `navigator.sendBeacon`.
+- It does nothing on localhost, on oply.surge.sh, when Do Not Track or Global Privacy Control is on, or for any name that is not in the catalogue.
+- `worker/visits.mjs` is a Cloudflare Worker on `oply.dev/_v`. It rejects anything that is not on the allowlist, adds the country from Cloudflare, and adds one to a daily counter in D1 (`worker/schema.sql`: day, page, country, referrer host, kind, count; daily totals only: no time of day and no per-visit record). No cookies, no IDs, no IP address is read or stored, and the content-security-policy stays `'self'` only.
+- `GET /_v/stats?days=7` returns totals (per day, page, referrer host, country) to the site owner only, with a secret bearer key held in the Worker; the key is not in this repository.
+- Cloudflare's own zone analytics count requests at the edge without any script on the page.
