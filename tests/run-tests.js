@@ -204,6 +204,21 @@ t('breathe', async p => {
     results.push({id:'home', ok: errs.length===0 && ext.length===0 && cards>20, detail: `console issues=${errs.length} ${errs.slice(0,3)} external requests=${ext.length} cards=${cards}`});
     fs.mkdirSync(path.join(__dirname,'../screenshots-review'),{recursive:true});
     await p.screenshot({ path: path.join(__dirname,'../screenshots-review/home.png') }); await p.screenshot({ path: path.join(__dirname,'../screenshots-review/home-full.png'), fullPage:true });
+    await p.locator('#theme-toggle').focus();
+    await p.keyboard.press('/');
+    const searchFocused = (await p.locator('#tool-search:focus').count()) === 1;
+    results.push({id:'search-shortcut', ok:searchFocused, detail:'focused search=' + searchFocused});
+    const search = p.locator('#tool-search');
+    await search.fill('json');
+    await search.press('End');
+    await p.keyboard.press('/');
+    const searchValue = await search.inputValue();
+    const searchStillFocused = (await p.locator('#tool-search:focus').count()) === 1;
+    results.push({
+      id: 'search-shortcut-input',
+      ok: searchStillFocused && searchValue === 'json/',
+      detail: 'search value=' + JSON.stringify(searchValue) + ', focused=' + searchStillFocused,
+    });
     // search
     await p.fill('#tool-search', 'json'); await p.waitForTimeout(300);
     const vis = await p.locator('a.tool-card:visible').count(); results.push({id:'search', ok: vis>=1 && vis<8, detail:'visible after "json": '+vis});
@@ -270,14 +285,37 @@ t('breathe', async p => {
       for (const [file, key] of Object.entries(names)) { const list = (await import('./js/' + file + '.js'))[key]; for (const tool of list) { seen.add(tool.id); const row = TOOLS.find(t => t.id === tool.id); if (!row) out.push('missing from tools.js: ' + tool.id); else { if (row.module !== file) out.push(tool.id + ': module should be ' + file); for (const k of ['name','desc','category']) if (row[k] !== tool[k]) out.push(tool.id + ': ' + k + ' differs'); if (typeof tool.render !== 'function') out.push(tool.id + ': no render()'); } } }
       for (const row of TOOLS) if (!seen.has(row.id)) out.push('in tools.js but in no module: ' + row.id); return out; });
     results.push({id:'catalogue-sync', ok: diff.length===0, detail: diff.length ? diff.slice(0,4).join(' | ') : 'tools.js matches the modules'}); await ctx.close(); }
-  // command palette, theme toggle, template layout, keyboard
+  // Theme selection persists when the home page is reloaded.
+  { const ctx = await browser.newContext({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    const p = await ctx.newPage();
+    await p.goto(base);
+    const theme = p.locator('html');
+    const before = await theme.getAttribute('data-theme');
+    await p.locator('#theme-toggle').click();
+    const after = await theme.getAttribute('data-theme');
+    await p.reload();
+    const kept = await theme.getAttribute('data-theme');
+    results.push({id:'theme', ok:before === 'dark' && after === 'light' && kept === 'light', detail:`${before} -> ${after}, after reload ${kept}`});
+    await ctx.close();
+  }
+  // command palette, template layout, keyboard
   { const ctx = await browser.newContext({ viewport: {width:1280,height:900} }); const p = await ctx.newPage(); const errs=[]; p.on('console', m => { if (['error','warning'].includes(m.type())) errs.push(m.text()); }); p.on('pageerror', e => errs.push('pageerror '+e.message));
     await p.goto(base); await p.waitForTimeout(500);
     await p.keyboard.press('Control+k'); await p.waitForSelector('#palette[open]'); await p.keyboard.type('hash gen'); await p.waitForTimeout(150); await p.keyboard.press('Enter'); await p.waitForSelector('[data-testid=tool-hash]', {timeout:5000}).catch(()=>{});
     results.push({id:'palette', ok: (await p.evaluate(()=>location.hash))==='#/tool/hash' && !(await p.locator('#palette[open]').count()), detail:'Ctrl+K, type, Enter -> '+(await p.evaluate(()=>location.hash))});
-    const before = await p.evaluate(()=>document.documentElement.dataset.theme); await p.click('#theme-toggle'); await p.waitForTimeout(900); const after = await p.evaluate(()=>document.documentElement.dataset.theme); await p.reload(); await p.waitForTimeout(300); const kept = await p.evaluate(()=>document.documentElement.dataset.theme);
-    results.push({id:'theme', ok: before!==after && kept===after, detail:`${before} -> ${after}, after reload ${kept}`});
-    await p.goto(base+'#/tool/json'); await p.waitForSelector('[data-testid=tool-json]'); await p.fill('#json-input','{"a":1}'); await p.keyboard.press('Control+Enter'); await p.waitForTimeout(150);
+    await p.goto(base+'#/tool/json'); await p.waitForSelector('[data-testid=tool-json]');
+    const jsonInput = p.locator('#json-input');
+    await jsonInput.fill('');
+    await jsonInput.focus();
+    await p.keyboard.press('/');
+    const inputValue = await jsonInput.inputValue();
+    const inputFocused = (await p.locator('#json-input:focus').count()) === 1;
+    results.push({
+      id: 'search-shortcut-textarea',
+      ok: inputFocused && inputValue === '/',
+      detail: 'textarea value=' + JSON.stringify(inputValue) + ', focused=' + inputFocused,
+    });
+    await jsonInput.fill('{"a":1}'); await p.keyboard.press('Control+Enter'); await p.waitForTimeout(150);
     const ran = (await p.inputValue('#json-output')).includes('"a": 1'); const wide = await p.evaluate(()=>{const [a,b]=[...document.querySelectorAll('.pane')].map(e=>e.getBoundingClientRect()); return a.top===b.top && b.left>a.right;});
     await p.setViewportSize({width:390,height:800}); await p.waitForTimeout(200); const narrow = await p.evaluate(()=>{const [a,b]=[...document.querySelectorAll('.pane')].map(e=>e.getBoundingClientRect()); return b.top>=a.bottom && document.documentElement.scrollWidth<=document.documentElement.clientWidth+1;});
     results.push({id:'tool-template', ok: ran && wide && narrow && errs.length===0, detail:`Ctrl+Enter ran=${ran} side-by-side=${wide} stacked-on-phone=${narrow} console=${errs.slice(0,2)}`});
