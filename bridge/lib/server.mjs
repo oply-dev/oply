@@ -1,10 +1,10 @@
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { detect, run } from './run.mjs';
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const makeCode = () => {
   let s = '';
-  for (const b of randomBytes(8)) s += alphabet[b % alphabet.length];
+  for (let i = 0; i < 8; i++) s += alphabet[randomInt(alphabet.length)];
   return s.slice(0, 4) + '-' + s.slice(4);
 };
 export function createBridge({
