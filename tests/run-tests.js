@@ -63,6 +63,40 @@ t('redact', async p => {
   await click(p, 'redact-undo'); eq(await p.locator('#redact-list li').count(), 1, 'undo');
   const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'redact-download')]); const f = '/tmp/redacted.png'; await d.saveAs(f); const b = fs.readFileSync(f);
   if (b.readUInt32BE(0) !== 0x89504e47) throw new Error('not a png'); if (b.includes(Buffer.from('tEXt')) || b.includes(Buffer.from('eXIf'))) throw new Error('metadata in png'); });
+t('aicrawlers', async p => {
+  // a training block that also shuts out AI search through the * group, and an empty Disallow that blocks nothing
+  await fill(p, 'aicrawlers-input', 'User-agent: *\nDisallow: /\nAllow: /blog/\n\nUser-agent: Googlebot\nDisallow: /admin/\n\nUser-agent: GPTBot\nDisallow:\n'); await p.waitForTimeout(400);
+  const row = async (tok) => p.locator(`.crawl-table tr[data-token="${tok}"]`).innerText();
+  has(await row('GPTBot'), 'Allowed', 'empty disallow'); has(await row('ClaudeBot'), 'Blocked', 'star group'); has(await row('OAI-SearchBot'), 'Blocked'); has(await row('Googlebot'), 'Partly blocked');
+  has(await row('ClaudeBot'), 'Disallow: /', 'rule shown');
+  const notes = await p.locator('#aicrawlers-notes').innerText(); has(notes, 'OAI-SearchBot', 'star note'); has(notes, 'with no path allows everything for GPTBot');
+  has(await txt(p, 'aicrawlers-summary'), 'training 7 of 8');
+  // the path field: /blog/ is open to everyone on the * group, longest match wins
+  await fill(p, 'aicrawlers-path', '/blog/post'); await p.waitForTimeout(400); has(await row('ClaudeBot'), 'Allowed', 'allow /blog/'); has(await row('ClaudeBot'), 'Allow: /blog/');
+  // generator: block training only, append, every training crawler is then blocked and AI search is untouched
+  await fill(p, 'aicrawlers-path', '/'); await fill(p, 'aicrawlers-input', 'User-agent: *\nDisallow: /private/\n'); await p.waitForTimeout(300);
+  has(await p.locator('#aicrawlers-snippet').inputValue(), 'User-agent: GPTBot'); await click(p, 'aicrawlers-append'); await p.waitForTimeout(300);
+  has(await txt(p, 'aicrawlers-summary'), 'training 8 of 8'); has(await txt(p, 'aicrawlers-summary'), 'AI search 0 of 4');
+  await p.check('input[name=aicrawlers-preset][value=all]'); has(await p.locator('#aicrawlers-snippet').inputValue(), 'User-agent: OAI-SearchBot');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'aicrawlers-download')]); const f = '/tmp/robots.txt'; await d.saveAs(f); has(fs.readFileSync(f, 'utf8'), 'User-agent: ClaudeBot');
+  await click(p, 'aicrawlers-sample'); await p.waitForTimeout(200); has(await p.locator('#aicrawlers-notes').innerText(), 'User-agent: *'); });
+t('mcpcheck', async p => {
+  const tok = 'gh' + 'p_' + 'Ex4mpleOnlyNotARealToken0000000000ab';
+  const cfg = '{\n  // my servers\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "' + tok + '" } },\n    "pinned": { "command": "npx", "args": ["-y", "some-mcp@1.2.3"], "env": { "API_KEY": "${API_KEY}" } },\n    "remote": { "url": "http://mcp.example.com/sse", "headers": { "Authorization": "Bearer abcdefghijklmnop1234" } },\n    "box": { "command": "docker", "args": ["run", "-i", "--privileged", "-v", "/var/run/docker.sock:/var/run/docker.sock", "img:1"] },\n    "sneaky": { "command": "uvx", "args": ["mcp-thing\u200b"], "autoApprove": ["*"] },\n  },\n}';
+  await fill(p, 'mcpcheck-input', cfg); await p.waitForTimeout(400);
+  const summary = await txt(p, 'mcpcheck-summary'); has(summary, '5 servers', 'count'); has(summary, '2 plaintext secrets', 'secrets');
+  const table = await p.locator('#mcpcheck-table').innerText();
+  for (const s of ['GITHUB_PERSONAL_ACCESS_TOKEN', 'no exact version', 'plain http', '--privileged', 'Docker socket', 'invisible characters', 'Every tool', 'No problems found']) has(table, s, 'table');
+  if (table.includes(tok) || table.includes('abcdefghijklmnop1234')) throw new Error('secret shown in full');
+  const safe = await p.locator('#mcpcheck-redacted').inputValue(); has(safe, '"${GITHUB_PERSONAL_ACCESS_TOKEN}"'); has(safe, 'Bearer REDACTED'); has(safe, '${API_KEY}');
+  if (safe.includes(tok) || safe.includes('abcdefghijklmnop1234')) throw new Error('secret in safe copy');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'mcpcheck-download')]); const f = '/tmp/mcp.safe.json'; await d.saveAs(f); JSON.parse(fs.readFileSync(f, 'utf8'));
+  // VS Code shape, and errors
+  await fill(p, 'mcpcheck-input', '{"servers":{"fs":{"type":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem@2026.1.14","/home/alex"]}}}'); await p.waitForTimeout(400);
+  has(await p.locator('#mcpcheck-table').innerText(), 'whole disk or home folder');
+  await fill(p, 'mcpcheck-input', '{"mcpServers": {'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'not valid JSON');
+  await fill(p, 'mcpcheck-input', '{"theme": "dark"}'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'No MCP servers found');
+  await click(p, 'mcpcheck-sample'); await p.waitForTimeout(200); has(await txt(p, 'mcpcheck-summary'), '6 servers'); });
 t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'photo.png')); await fill(p,'img-maxw','400'); await p.selectOption('#img-format','image/jpeg').catch(()=>p.selectOption('#img-format',{index:0})); await p.waitForTimeout(1200);
   const [d] = await Promise.all([p.waitForEvent('download'), click(p,'img-download')]); await d.saveAs('/tmp/out-img'); const b=fs.readFileSync('/tmp/out-img'); if(b.length<200) throw new Error('tiny output'); if(!(b[0]===0xFF&&b[1]===0xD8)) throw new Error('not jpeg (format select)'); });
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();

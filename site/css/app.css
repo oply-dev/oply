@@ -910,3 +910,21 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-providers label { display: block; }
 .ai-assist { margin-top: 1.5rem; padding: 1rem; border: 1px solid var(--edge); border-radius: .75rem; }
 .ai-page pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ── AI crawler robots.txt checker and MCP config checker (js/more.js) ─── */
+.hc-sev[data-sev="ok"] { background: var(--surface); color: var(--ok); outline: 1px solid currentColor; }
+.hc-sev[data-sev="info"] { background: var(--surface-2); color: var(--ink-2); outline: 1px solid var(--edge); }
+.crawl-gen { display: grid; gap: var(--s-3); margin: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); min-inline-size: 0; }
+.crawl-gen legend { padding-inline: 4px; font-size: var(--t-sm); font-weight: 650; }
+.crawl-snippet { min-block-size: 140px; }
+.crawl-table th[scope="row"], .mcp-table th[scope="row"] { inline-size: auto; color: var(--ink); font-weight: 600; }
+.crawl-table th[scope="col"]:first-child { inline-size: 32%; }
+.crawl-table th[scope="col"]:nth-child(2) { inline-size: 22%; }
+.mcp-table th[scope="col"]:first-child { inline-size: 18%; }
+.mcp-table th[scope="col"]:nth-child(2) { inline-size: 34%; }
+.crawl-head th { padding-block-start: var(--s-4); color: var(--ink); font-weight: 700; }
+.crawl-head .hint { display: block; font-weight: 400; }
+.crawl-notes, .mcp-findings { display: grid; gap: var(--s-2); margin: 0; padding: 0; list-style: none; font-size: var(--t-sm); overflow-wrap: anywhere; }
+.crawl-notes { margin-block-end: var(--s-3); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
+.mcp-transport { display: inline-block; padding: 0 6px; border: 1px solid var(--edge); border-radius: 4px; font-size: var(--t-xs); font-weight: 700; }
+.mcp-launch { font-size: var(--t-xs); overflow-wrap: anywhere; }
