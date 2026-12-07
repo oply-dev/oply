@@ -1039,4 +1039,123 @@ const mcpcheck = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck];
+// ── Time zone converter ────────────────────────────────────────────────────
+// Converts a wall-clock time between zones with Intl only, so daylight-saving
+// changes come from the browser's own time zone data. No library, no network.
+
+const TZ_ZONES = (() => { try { return ["UTC", ...Intl.supportedValuesOf("timeZone")]; } catch (e) { return ["UTC"]; } })();
+const browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { return "UTC"; } };
+
+// The wall-clock fields of an instant in a zone, plus the zone's UTC offset.
+export function tzParts(ms, zone) {
+  const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "longOffset" });
+  const parts = fmt.formatToParts(ms);
+  const g = (t) => parts.find((p) => p.type === t)?.value ?? "";
+  return { year: +g("year"), month: +g("month"), day: +g("day"), hour: +g("hour"), minute: +g("minute"), offset: g("timeZoneName").replace(/^GMT/, "UTC") };
+}
+
+// A wall-clock time in a zone, as UTC milliseconds. Converges in a couple of
+// rounds even across a DST change; DST rules come from Intl, never by hand.
+export function wallToUtc(y, mo, d, h, mi, zone) {
+  const asUtc = Date.UTC(y, mo - 1, d, h, mi);
+  let guess = asUtc;
+  for (let i = 0; i < 3; i++) {
+    const p = tzParts(guess, zone);
+    const got = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    if (got === asUtc) break;
+    guess += asUtc - got;
+  }
+  return guess;
+}
+
+const timezones = {
+  id: "timezones",
+  name: "Time zone converter",
+  desc: "Convert a date and time between time zones, DST included.",
+  category: "Converters",
+  icon: "t/z",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Date, time and zones",
+        body: `<div class="field"><label for="tz-when">Date and time</label><input id="tz-when" type="datetime-local" step="60"><span class="hint">Entered in the source zone below.</span></div><div class="field"><label for="tz-source">Source zone</label><input id="tz-source" type="text" list="tz-zones" spellcheck="false" autocomplete="off"><span class="hint">Starts as your browser’s zone.</span></div><div class="field"><label for="tz-target">Add a zone to compare</label><div class="button-group"><input id="tz-target" type="text" list="tz-zones" spellcheck="false" autocomplete="off"><button type="button" class="button" id="tz-add">Add</button></div></div><datalist id="tz-zones">${TZ_ZONES.map((z) => `<option value="${esc(z)}">`).join("")}</datalist><p class="hint">Conversion uses your browser’s time zone data (${TZ_ZONES.length} zones). Nothing is fetched.</p>`,
+      }),
+      pane("out", {
+        title: "Converted times",
+        tools: copyButton("tz-copy", "Copy as text"),
+        body: `<ul id="tz-rows" class="tz-rows" aria-live="polite"></ul><div class="field"><label for="tz-copy">Copy as text</label><textarea id="tz-copy" class="mono code" readonly spellcheck="false"></textarea></div>`,
+        foot: `<p id="tz-status" class="status" role="status" aria-live="polite"></p>`,
+      }),
+    );
+    const when = $(root, "#tz-when");
+    const source = $(root, "#tz-source");
+    const target = $(root, "#tz-target");
+    const rows = $(root, "#tz-rows");
+    const copy = $(root, "#tz-copy");
+    const status = $(root, "#tz-status");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let zones = [];
+    const now = new Date();
+    const local = (d) => { const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+    when.value = local(now);
+    source.value = browserZone();
+    function run() {
+      const m = (when.value || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+      status.textContent = "";
+      delete status.dataset.state;
+      rows.innerHTML = "";
+      copy.value = "";
+      if (!m) { status.dataset.state = "error"; status.textContent = "Pick a date and time."; return; }
+      const [, y, mo, d, h, mi] = m.map(Number);
+      const src = source.value.trim();
+      if (!TZ_ZONES.includes(src)) { status.dataset.state = "error"; status.textContent = `“${src}” is not a recognized time zone.`; return; }
+      const utc = wallToUtc(y, mo, d, h, mi, src);
+      const p2 = (n) => String(n).padStart(2, "0");
+      const lines = [];
+      const srcParts = tzParts(utc, src);
+      const srcDate = Date.UTC(srcParts.year, srcParts.month - 1, srcParts.day);
+      const used = [];
+      for (const zone of zones) {
+        if (!TZ_ZONES.includes(zone)) continue;
+        used.push(zone);
+        const parts = tzParts(utc, zone);
+        const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+        const whenText = fmt.format(utc);
+        const date = Date.UTC(parts.year, parts.month - 1, parts.day);
+        const dayTag = date < srcDate ? ` <span class="hc-sev" data-sev="medium">previous day</span>` : date > srcDate ? ` <span class="hc-sev" data-sev="medium">next day</span>` : "";
+        rows.insertAdjacentHTML("beforeend", `<li><button type="button" class="button small quiet" data-remove="${esc(zone)}" aria-label="Remove ${esc(zone)}">Remove</button> <span class="mono">${esc(zone)}</span><br>${esc(whenText)} ${esc(parts.offset)}${dayTag}</li>`);
+        lines.push(`${p2(h)}:${p2(mi)} ${src} = ${p2(parts.hour)}:${p2(parts.minute)} ${zone} (${parts.offset})`);
+      }
+      zones = used;
+      copy.value = lines.join("\n");
+      status.textContent = zones.length ? `${zones.length} zone${zones.length === 1 ? "" : "s"} shown.` : "Add a zone to see the converted time.";
+    }
+    let timer = 0;
+    const later = () => { clearTimeout(timer); timer = setTimeout(run, 120); };
+    on(when, "input", later);
+    on(source, "input", later);
+    on($(root, "#tz-add"), "click", () => {
+      const z = target.value.trim();
+      if (!z) return;
+      if (!TZ_ZONES.includes(z)) { status.dataset.state = "error"; status.textContent = `“${z}” is not a recognized time zone.`; return; }
+      if (!zones.includes(z)) zones.push(z);
+      target.value = "";
+      run();
+      target.focus();
+    });
+    on(target, "keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); $(root, "#tz-add").click(); }
+    });
+    on(rows, "click", (e) => {
+      const b = e.target.closest("[data-remove]");
+      if (!b) return;
+      zones = zones.filter((z) => z !== b.dataset.remove);
+      run();
+    });
+    run();
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, timezones];

@@ -84,6 +84,7 @@ export const TOOLS = [
   t("csvjson", "CSV ↔ JSON converter", "Convert table data with support for quotes and delimiters.", "Converters", "a,b", "extras", "spreadsheet"),
   t("salary", "Pay period calculator", "Convert a pay amount between common time periods.", "Converters", "/hr", "extras", "salary wage hourly annual"),
   t("sunmoon", "Sun & Moon calculator", "Estimate sunrise, sunset, day length, and lunar phase.", "Converters", "sun", "extras", "daylight"),
+  t("timezones", "Time zone converter", "Convert a date and time between time zones, DST included.", "Converters", "t/z", "more", "world clock utc dst daylight saving offset"),
 
   // Labs
   t("lb", "Load balancer lab", "See how routing choices affect busy servers and latency.", "Labs", "lb", "labs", "round robin"),
