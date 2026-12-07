@@ -480,6 +480,36 @@ const qr = {
     return () => clearTimeout(timer);
   },
 };
+const entities = {
+  id: "entities",
+  name: "HTML entity encoder / decoder",
+  desc: "Encode or decode HTML entities, fully in your browser.",
+  category: "Developer",
+  icon: "&;",
+  render(root) {
+    root.innerHTML = `<div class="stack"><div class="field"><label for="entities-input">Text or entities</label><textarea id="entities-input" class="mono" placeholder='Enter text such as <b>Hello</b> or &lt;b&gt;Hi&lt;/b&gt;'></textarea></div><div class="button-group"><button id="entities-encode" class="button primary">Encode</button><button id="entities-decode" class="button">Decode</button></div><div class="field"><div class="output-head"><label for="entities-output">Result</label>${copyButton("entities-output")}</div><textarea id="entities-output" class="mono" readonly></textarea></div><div id="entities-error" class="error" role="status"></div></div>`;
+    const ENCODE = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    function decode(s) {
+      // The browser's own HTML parser, in a detached textarea: textarea is an
+      // RCDATA element, so character references decode (&nbsp;, &copy;, &#65;,
+      // &#x41; ...) but no tags, images or scripts are ever created, the node
+      // is never inserted into the document, and the result is only ever
+      // written to a readonly textarea's .value. No network, no XSS sink.
+      const ta = document.createElement("textarea");
+      ta.innerHTML = s;
+      return ta.value;
+    }
+    function act(kind) {
+      const s = $(root, "#entities-input").value;
+      $(root, "#entities-error").textContent = "";
+      $(root, "#entities-output").value =
+        kind === "encode" ? s.replace(/[&<>"']/g, (c) => ENCODE[c]) : decode(s);
+    }
+    ["encode", "decode"].forEach(
+      (k) => ($(root, "#entities-" + k).onclick = () => act(k)),
+    );
+  },
+};
 export const developerTools = [
   json,
   base64,
@@ -489,4 +519,5 @@ export const developerTools = [
   urlcodec,
   timestamp,
   qr,
+  entities,
 ];
