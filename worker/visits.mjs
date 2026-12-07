@@ -12,7 +12,7 @@
 export const ROUTES = [
   "home",
   "diff", "markdown", "wordcount", "case", "lorem", "sortlines", "slug", "resume",
-  "json", "base64", "jwt", "regex", "uuid", "urlcodec", "timestamp", "qr", "cron", "chmod", "cidr", "alternatives", "aicrawlers",
+  "json", "base64", "jwt", "regex", "uuid", "urlcodec", "timestamp", "qr", "cron", "chmod", "cidr", "alternatives", "aicrawlers", "httpstatus",
   "password", "hash", "fingerprint", "notes", "exif", "hiddenchars", "redact", "mcpcheck",
   "imgcompress", "whiteboard", "colorpicker",
   "pdfmerge", "pdfsplit", "img2pdf", "ocr",

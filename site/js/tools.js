@@ -56,6 +56,7 @@ export const TOOLS = [
   t("cidr", "IPv4 subnet calculator", "Find network, broadcast, mask, and usable host range.", "Developer", "/24", "extras", "ip cidr netmask"),
   t("alternatives", "App alternatives finder", "Browse a small editorial list of free or open-source alternatives.", "Developer", "alt", "extras", "replace software"),
   t("aicrawlers", "AI crawler robots.txt checker", "See which AI training, AI search and user-request crawlers your robots.txt lets in.", "Developer", "bot", "more", "robots.txt gptbot claudebot oai-searchbot perplexitybot google-extended ai bots block training seo llm"),
+  t("httpstatus", "HTTP status code reference", "Search every HTTP status code and see what it means.", "Developer", "200", "more", "http status codes 404 418 429 500 retry"),
 
   // Privacy
   t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),

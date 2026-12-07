@@ -97,6 +97,20 @@ t('mcpcheck', async p => {
   await fill(p, 'mcpcheck-input', '{"mcpServers": {'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'not valid JSON');
   await fill(p, 'mcpcheck-input', '{"theme": "dark"}'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'No MCP servers found');
   await click(p, 'mcpcheck-sample'); await p.waitForTimeout(200); has(await txt(p, 'mcpcheck-summary'), '6 servers'); });
+t('httpstatus', async p => {
+  const table = p.locator('#httpstatus-table').evaluate(e => e.closest('table').innerText);
+  await fill(p,'httpstatus-search','429'); await p.waitForTimeout(250);
+  has(await table, 'Too Many Requests');
+  has(await txt(p,'httpstatus-summary'), '1 of 62 codes');
+  await fill(p,'httpstatus-search','not found'); await p.waitForTimeout(250);
+  has(await table, '404');
+  await fill(p,'httpstatus-search','rate limit'); await p.waitForTimeout(250);
+  has(await table, '429');
+  await fill(p,'httpstatus-search',''); await p.waitForTimeout(250);
+  const body = await table;
+  for (const s of ['100','Continue','200','OK','I\'m a teapot','Too Many Requests','511','Network Authentication Required']) has(body, s, 'all codes');
+  has(await txt(p,'httpstatus-summary'), 'All 62 codes');
+});
 t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'photo.png')); await fill(p,'img-maxw','400'); await p.selectOption('#img-format','image/jpeg').catch(()=>p.selectOption('#img-format',{index:0})); await p.waitForTimeout(1200);
   const [d] = await Promise.all([p.waitForEvent('download'), click(p,'img-download')]); await d.saveAs('/tmp/out-img'); const b=fs.readFileSync('/tmp/out-img'); if(b.length<200) throw new Error('tiny output'); if(!(b[0]===0xFF&&b[1]===0xD8)) throw new Error('not jpeg (format select)'); });
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();

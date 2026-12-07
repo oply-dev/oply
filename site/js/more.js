@@ -1039,4 +1039,140 @@ const mcpcheck = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck];
+// ── HTTP status code reference ─────────────────────────────────────────────
+// Every registered code, searchable by number, reason phrase, meaning and
+// "when you'll see it" note. The list is a plain array: nothing is fetched.
+
+// [code, reason phrase, one-line meaning, when you'll see it]
+const HTTP_STATUSES = [
+  // 1xx — informational
+  [100, "Continue", "The server received the request headers; send the body.", "Clients uploading a large body"],
+  [101, "Switching Protocols", "The server is switching protocols, e.g. upgrading to WebSockets.", "A WebSocket or HTTP/2 upgrade"],
+  [102, "Processing", "The server is working on the request but has no final answer yet.", "WebDAV servers on slow operations"],
+  [103, "Early Hints", "Headers arrive early, before the final response.", "Browsers preloading resources"],
+  // 2xx — success
+  [200, "OK", "The request succeeded and the body is the result.", "A normal GET or POST"],
+  [201, "Created", "A new resource was created; its URL is in Location.", "Creating something with POST or PUT"],
+  [202, "Accepted", "Accepted, but processing is not finished yet.", "Async jobs and queued webhooks"],
+  [203, "Non-Authoritative Information", "Success, but the answer came from a transforming proxy.", "Cached or proxied responses"],
+  [204, "No Content", "Success, with no body to send.", "A DELETE, or a save with no reload"],
+  [205, "Reset Content", "Success; the client should reset the form it submitted.", "After form submissions"],
+  [206, "Partial Content", "The body is a byte range of the resource.", "Resumed downloads and video seeking"],
+  [207, "Multi-Status", "Several statuses for several sub-requests, in the body.", "WebDAV batch operations"],
+  [208, "Already Reported", "These members were already listed earlier in the response.", "WebDAV bindings"],
+  [226, "IM Used", "The response is the result of instance manipulation.", "Delta encoding with the A-IM header"],
+  // 3xx — redirection
+  [300, "Multiple Choices", "There is more than one representation; pick one.", "Content negotiation"],
+  [301, "Moved Permanently", "The resource moved for good; update your links.", "Permanent redirects"],
+  [302, "Found", "The resource temporarily lives elsewhere.", "Legacy temporary redirects"],
+  [303, "See Other", "Fetch the result from another URL with GET.", "Redirecting to a result page after POST"],
+  [304, "Not Modified", "Your cached copy is still current; nothing new to send.", "Conditional requests and caching"],
+  [305, "Use Proxy", "Deprecated: the resource must be reached through a proxy.", "Almost never; deprecated"],
+  [307, "Temporary Redirect", "Temporarily moved; repeat the request with the same method.", "Temporary redirects that keep the method"],
+  [308, "Permanent Redirect", "Permanently moved; repeat the request with the same method.", "Permanent redirects that keep the method"],
+  // 4xx — client error
+  [400, "Bad Request", "The server could not understand the request.", "Malformed syntax or bad parameters"],
+  [401, "Unauthorized", "Authentication is required or failed.", "Missing or wrong credentials; WWW-Authenticate says how"],
+  [402, "Payment Required", "Reserved for digital payment schemes.", "Rarely used"],
+  [403, "Forbidden", "Authenticated or not, you are not allowed here.", "Failing permission checks"],
+  [404, "Not Found", "There is nothing at this address.", "Mistyped URLs and deleted resources"],
+  [405, "Method Not Allowed", "This verb is not allowed on this resource.", "POST to a read-only endpoint"],
+  [406, "Not Acceptable", "Nothing matches your Accept headers.", "Failing content negotiation"],
+  [407, "Proxy Authentication Required", "Authentication with the proxy is required.", "Corporate proxies"],
+  [408, "Request Timeout", "The server gave up waiting for the request.", "Slow uploads"],
+  [409, "Conflict", "The request conflicts with the current state.", "Two edits to the same record"],
+  [410, "Gone", "The resource used to exist but is gone for good.", "Intentionally removed content"],
+  [411, "Length Required", "The server needs a Content-Length header.", "Chunked requests to strict servers"],
+  [412, "Precondition Failed", "A condition in the request headers was not met.", "Optimistic concurrency with If-Match"],
+  [413, "Content Too Large", "The body is bigger than the server will accept.", "Oversized uploads"],
+  [414, "URI Too Long", "The request line is too long.", "Huge query strings"],
+  [415, "Unsupported Media Type", "The body format is not supported.", "A wrong Content-Type"],
+  [416, "Range Not Satisfiable", "The requested byte range does not exist.", "Resume requests past the end"],
+  [417, "Expectation Failed", "The Expect header could not be met.", "Expect: 100-continue"],
+  [418, "I'm a teapot", "The server refuses to brew coffee: an April Fools' joke that stuck.", "Protocol jokes and teapots"],
+  [421, "Misdirected Request", "The request went to a server that cannot answer it.", "HTTP/2 connection reuse"],
+  [422, "Unprocessable Content", "The request was understood but is semantically wrong.", "Validation errors"],
+  [423, "Locked", "The resource is locked.", "WebDAV locks"],
+  [424, "Failed Dependency", "The request failed because an earlier one did.", "WebDAV dependencies"],
+  [425, "Too Early", "The server refuses a request that might be replayed.", "Early data (0-RTT)"],
+  [426, "Upgrade Required", "The client must switch protocols.", "TLS or HTTP/2 upgrades"],
+  [428, "Precondition Required", "The server needs the request to be conditional.", "Preventing lost updates"],
+  [429, "Too Many Requests", "You sent too many requests; slow down.", "Rate limiting; Retry-After says when"],
+  [431, "Request Header Fields Too Large", "The headers are bigger than the server allows.", "Oversized cookies or headers"],
+  [451, "Unavailable For Legal Reasons", "The content cannot be shown for legal reasons.", "Censorship and legal takedowns"],
+  // 5xx — server error
+  [500, "Internal Server Error", "Something broke on the server.", "Unhandled exceptions"],
+  [501, "Not Implemented", "The server does not support this function.", "Unimplemented features"],
+  [502, "Bad Gateway", "An upstream server answered badly.", "Proxy or gateway misconfiguration"],
+  [503, "Service Unavailable", "The server is overloaded or down for maintenance.", "Downtime; Retry-After may be set"],
+  [504, "Gateway Timeout", "An upstream server did not answer in time.", "Slow backends behind a gateway"],
+  [505, "HTTP Version Not Supported", "The server does not support this HTTP version.", "Ancient clients"],
+  [506, "Variant Also Negotiates", "A content-negotiation loop in the server configuration.", "Negotiation misconfiguration"],
+  [507, "Insufficient Storage", "The server ran out of space.", "WebDAV storage full"],
+  [508, "Loop Detected", "The server found an infinite loop in the request.", "WebDAV redirect loops"],
+  [510, "Not Extended", "Further extensions are required.", "Extension negotiations"],
+  [511, "Network Authentication Required", "Authenticate with the network first.", "Captive portals: hotel or airport Wi-Fi"],
+].map(([code, phrase, meaning, when]) => ({ code, phrase, meaning, when }));
+
+const CLASS_NAMES = { 1: "1xx — Informational", 2: "2xx — Success", 3: "3xx — Redirection", 4: "4xx — Client error", 5: "5xx — Server error" };
+
+export function searchHttpStatuses(query = "") {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = (s) => terms.every((t) => s.hay.includes(t));
+  return HTTP_STATUSES.filter((s) => {
+    s.hay = `${s.code} ${s.phrase} ${s.meaning} ${s.when}`.toLowerCase();
+    return match(s);
+  });
+}
+
+const httpstatus = {
+  id: "httpstatus",
+  name: "HTTP status code reference",
+  desc: "Search every HTTP status code and see what it means.",
+  category: "Developer",
+  icon: "200",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Search",
+        tools: clearButton("httpstatus-search"),
+        body: `<label class="sr-only" for="httpstatus-search">Search status codes</label><input id="httpstatus-search" type="search" placeholder="Search by code or meaning — “429”, “not found”, “rate limit” …"><span class="hint">Matches the code, the reason phrase, the meaning and the “when you’ll see it” note. The list is the IANA HTTP status code registry; nothing is fetched.</span>`,
+        foot: `<p id="httpstatus-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Status codes",
+        body: `<div class="table-scroll"><table class="data-table"><caption class="sr-only">HTTP status codes</caption><thead><tr><th scope="col">Code</th><th scope="col">Reason phrase</th><th scope="col">What it means</th><th scope="col">When you’ll see it</th></tr></thead><tbody id="httpstatus-table"><tr><td colspan="4">Type to search, or clear the box to list them all.</td></tr></tbody></table></div>`,
+      }),
+    );
+    const search = $(root, "#httpstatus-search");
+    const summary = $(root, "#httpstatus-summary");
+    function run() {
+      const body = $(root, "#httpstatus-table");
+      for (const extra of body.parentElement.querySelectorAll("tbody:not(#httpstatus-table)")) extra.remove();
+      const q = search.value.trim();
+      const list = searchHttpStatuses(q);
+      let html = "";
+      let lastClass = 0;
+      for (const s of list) {
+        const cls = Math.floor(s.code / 100);
+        if (cls !== lastClass) {
+          html += `</tbody><tbody data-class="${cls}"><tr class="crawl-head"><th scope="rowgroup" colspan="4">${CLASS_NAMES[cls]}</th></tr>`;
+          lastClass = cls;
+        }
+        html += `<tr><th scope="row"><span class="mono">${s.code}</span></th><td><span class="mono">${esc(s.phrase)}</span></td><td>${esc(s.meaning)}</td><td>${esc(s.when)}</td></tr>`;
+      }
+      body.innerHTML = "";
+      const parts = html.split("</tbody>").filter(Boolean).map((x) => x.replace(/^<tbody data-class="\d+">/, ""));
+      body.innerHTML = parts[0] || `<tr><td colspan="4">Nothing matches “${esc(q)}”.</td></tr>`;
+      let after = body;
+      for (const part of parts.slice(1)) { const tb = document.createElement("tbody"); tb.className = "crawl-group"; tb.innerHTML = part; after.after(tb); after = tb; }
+      summary.textContent = q ? `${list.length} of ${HTTP_STATUSES.length} codes match “${q}”.` : `All ${HTTP_STATUSES.length} codes, grouped by class.`;
+    }
+    let timer = 0;
+    search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 120); });
+    run();
+    return () => clearTimeout(timer);
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, httpstatus];
