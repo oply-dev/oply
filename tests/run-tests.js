@@ -97,6 +97,55 @@ t('mcpcheck', async p => {
   await fill(p, 'mcpcheck-input', '{"mcpServers": {'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'not valid JSON');
   await fill(p, 'mcpcheck-input', '{"theme": "dark"}'); await p.waitForTimeout(400); has(await txt(p, 'mcpcheck-summary'), 'No MCP servers found');
   await click(p, 'mcpcheck-sample'); await p.waitForTimeout(200); has(await txt(p, 'mcpcheck-summary'), '6 servers'); });
+t('harclean', async p => {
+  // a made-up capture; the token-shaped values are put together here so the repo holds none
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9' + '.eyJzdWIiOiIxMjM0In0' + '.c2lnbmF0dXJlLW5vdC1yZWFs';
+  const gh = 'gh' + 'p_' + 'Ex4mpleOnlyNotARealToken0000000000ab';
+  const h = (name, value) => ({ name, value });
+  const e = (url, reqH, resH, extra = {}) => ({ request: { method: extra.method || 'GET', url, headers: reqH, cookies: extra.cookies || [], queryString: [], ...(extra.post ? { postData: extra.post } : {}) }, response: { status: 200, headers: resH, cookies: [], content: { mimeType: 'application/json', text: extra.body || '' } } });
+  const har = JSON.stringify({ log: { version: '1.2', entries: [
+    e('https://app.test/api/login', [h('Content-Type', 'application/json')], [h('Set-Cookie', 'sid=abcdef0123456789; HttpOnly')], { method: 'POST', post: { mimeType: 'application/json', text: JSON.stringify({ user: 'alex', password: 'hunter2hunter2' }) }, body: JSON.stringify({ token: jwt }) }),
+    e('https://app.test/api/me?access_token=' + jwt + '&page=2', [h('Authorization', 'Bearer ' + jwt), h('X-Trace', 'keep-me-123')], [], { cookies: [{ name: 'sid', value: 'abcdef0123456789' }], body: '<p>Key: ' + gh + '</p>' }),
+    e('https://app.test/app.css', [], [], { body: 'body{}' }),
+  ] } });
+  await fill(p, 'harclean-input', har); await p.waitForTimeout(500);
+  const summary = await txt(p, 'harclean-summary'); has(summary, '3 requests'); has(summary, 'removed from 2');
+  const table = await p.locator('#harclean-table').innerText();
+  has(table, 'Set-Cookie response header'); has(table, 'field “password”'); has(table, 'Authorization request header'); has(table, '“access_token” in the URL query'); has(table, 'GitHub token'); has(table, 'Cookie “sid”');
+  if (table.includes('hunter2') || table.includes(jwt) || table.includes(gh)) throw new Error('a secret is shown in full');
+  const out = await p.locator('#harclean-output').inputValue(); const clean = JSON.parse(out);
+  for (const bad of ['hunter2hunter2', jwt, gh, 'abcdef0123456789']) if (out.includes(bad)) throw new Error('left in clean copy: ' + bad.slice(0, 6));
+  has(out, 'keep-me-123', 'unrelated header kept'); has(clean.log.entries[1].request.url, 'page=2'); eq(clean.log.entries[2].response.content.text, 'body{}');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'harclean-download')]); const f = '/tmp/capture.clean.har'; await d.saveAs(f); JSON.parse(fs.readFileSync(f, 'utf8'));
+  await p.check('#harclean-bodies'); await p.waitForTimeout(200); has(await txt(p, 'harclean-summary'), '3 response bodies removed'); if ((await p.locator('#harclean-output').inputValue()).includes('body{}')) throw new Error('bodies not removed'); await p.uncheck('#harclean-bodies');
+  await fill(p, 'harclean-input', '{"log":'); await p.waitForTimeout(400); has(await txt(p, 'harclean-summary'), 'not valid JSON');
+  await fill(p, 'harclean-input', '{"log":{"entries":[{"request":{"method":"GET","url":"https://a.test/","headers":[]},"response":{"status":200,"headers":[],"content":{}}}]}}'); await p.waitForTimeout(400); has(await p.locator('#harclean-table').innerText(), 'No secrets found');
+  // short secrets, form names with brackets, a relative redirect and a page title
+  const edge = JSON.stringify({ log: { pages: [{ title: 'https://a.test/reset?token=resetTok3n99' }], entries: [{ request: { method: 'POST', url: 'https://a.test/login', headers: [], postData: { mimeType: 'application/x-www-form-urlencoded', text: 'user%5Bpassword%5D=hunter2&x=1' } }, response: { status: 302, headers: [], content: {}, redirectURL: '/cb?code=abc&access_token=zz9988776655' } }] } });
+  await fill(p, 'harclean-input', edge); await p.waitForTimeout(400); const eo = await p.locator('#harclean-output').inputValue();
+  for (const bad of ['hunter2', 'zz9988776655', 'resetTok3n99', 'code=abc']) if (eo.includes(bad)) throw new Error('edge case left in clean copy: ' + bad); has(eo, '/cb?code=REDACTED'); has(eo, 'x=1');
+  await click(p, 'harclean-sample'); await p.waitForTimeout(200); has(await txt(p, 'harclean-summary'), '5 requests'); });
+t('actionscheck', async p => {
+  const wf = ['name: ci', 'on:', '  pull_request_target:', '  issues:', '    types: [opened]', 'jobs:', '  build:', '    runs-on: [self-hosted, linux]', '    steps:',
+    '      - uses: actions/checkout@v5', '        with:', '          ref: ${{ github.event.pull_request.head.sha }}', '      - uses: someone/thing@main', '      - uses: someone/other@v1.2.0',
+    '      - uses: someone/pinned@0123456789abcdef0123456789abcdef01234567 # v1', '      - uses: ./local-action', '      - name: Title', '        run: |', '          echo "${{ github.event.issue.title }}"',
+    '          echo "${{ secrets.NPM_TOKEN }}" > ~/.npmrc', '      - run: curl -sSL https://example.com/x.sh | sh', '  deploy:', '    permissions: write-all', '    runs-on: ubuntu-latest', '    steps:', '      - run: echo "${{ github.sha }}"', ''].join('\n');
+  await fill(p, 'actionscheck-input', wf); await p.waitForTimeout(400);
+  const s = await txt(p, 'actionscheck-summary'); has(s, '2 jobs, 8 steps'); has(s, 'on pull_request_target, issues');
+  const rows = await p.locator('#actionscheck-table tr').evaluateAll(r => r.map(x => x.dataset.rule + '|' + x.innerText.replace(/\s+/g, ' ')));
+  const find = (rule, text) => { if (!rows.some(r => r.startsWith(rule + '|') && r.includes(text))) throw new Error(`missing ${rule}: ${text} in ${rows.join(' // ').slice(0, 400)}`); };
+  find('prt-checkout', 'High'); find('injection', 'github.event.issue.title'); find('pin', 'someone/thing@main follows a branch'); find('pin', 'someone/other@v1.2.0'); find('perms', 'write-all'); find('no-perms', '“build”');
+  find('self-hosted', 'self-hosted'); find('secret-inline', 'secrets.NPM_TOKEN'); find('pipe-shell', 'downloads a script'); find('prt', '2 December 2026'); find('persist', 'persist-credentials');
+  if (rows.some(r => r.includes('someone/pinned') || r.includes('local-action') || r.includes('github.sha'))) throw new Error('flagged a pinned or local action or a safe context');
+  await p.click('#actionscheck-table [data-rule=injection] [data-line]'); const sel = await p.locator('#actionscheck-input').evaluate(e => e.value.slice(e.selectionStart, e.selectionEnd)); has(sel, 'github.event.issue.title', 'line jump');
+  await fill(p, 'actionscheck-input', 'on: push\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n        with:\n          persist-credentials: false\n      - run: npm test\n'); await p.waitForTimeout(400);
+  has(await p.locator('#actionscheck-table').innerText(), 'No problems found'); has(await txt(p, 'actionscheck-summary'), '0 high, 0 medium, 0 low');
+  await fill(p, 'actionscheck-input', 'jobs:\n  a:\n\tsteps: []\n'); await p.waitForTimeout(400); has(await txt(p, 'actionscheck-summary'), 'line 3');
+  await fill(p, 'actionscheck-input', 'name: x\n'); await p.waitForTimeout(400); has(await txt(p, 'actionscheck-summary'), 'No jobs found');
+  // anchors and merge keys, a boolean test of untrusted text, and issue_comment checkouts
+  await fill(p, 'actionscheck-input', 'on: issue_comment\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - &co\n        uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n        with:\n          persist-credentials: false\n          ref: refs/pull/${{ github.event.issue.number }}/head\n      - if: ${{ contains(github.event.comment.body, "/go") }}\n        run: echo "${{ github.event.comment.body == \'x\' }}"\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - *co\n'); await p.waitForTimeout(400);
+  const t2 = await p.locator('#actionscheck-table').innerText(); has(t2, 'inside issue_comment'); if (t2.includes('Script injection')) throw new Error('boolean test flagged as injection'); has(await txt(p, 'actionscheck-summary'), '2 jobs, 3 steps');
+  await click(p, 'actionscheck-sample'); await p.waitForTimeout(200); has(await txt(p, 'actionscheck-summary'), '3 high'); });
 t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'photo.png')); await fill(p,'img-maxw','400'); await p.selectOption('#img-format','image/jpeg').catch(()=>p.selectOption('#img-format',{index:0})); await p.waitForTimeout(1200);
   const [d] = await Promise.all([p.waitForEvent('download'), click(p,'img-download')]); await d.saveAs('/tmp/out-img'); const b=fs.readFileSync('/tmp/out-img'); if(b.length<200) throw new Error('tiny output'); if(!(b[0]===0xFF&&b[1]===0xD8)) throw new Error('not jpeg (format select)'); });
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();

@@ -1,6 +1,7 @@
 // Newer tools: the hidden character scanner, the image redactor, the AI
-// crawler robots.txt checker and the MCP config checker.
-// Both run on this device only. Nothing is uploaded or stored.
+// crawler robots.txt checker, the MCP config checker, the HAR file sanitizer
+// and the GitHub Actions workflow checker.
+// All of them run on this device only. Nothing is uploaded or stored.
 import { $, esc, io, pane, copyButton, clearButton, download, fmt, toast } from "./common.js";
 
 // ── Hidden character scanner ────────────────────────────────────────────────
@@ -1039,4 +1040,784 @@ const mcpcheck = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck];
+
+// ── HAR sanitizer ──────────────────────────────────────────────────────────
+// Reads a HAR file (the network log that DevTools exports and support teams
+// ask for) and finds what would let someone replay your session: cookies,
+// Authorization and API-key headers, JWTs, tokens in URLs and secret fields in
+// request and response bodies. It writes a cleaned copy. Nothing leaves the tab.
+
+const HAR_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-csrf-token", "x-xsrf-token", "x-amz-security-token", "x-goog-api-key", "x-session-token", "x-refresh-token", "x-id-token"]);
+const HAR_PARAM = /^(access_token|id_token|refresh_token|token|auth|auth_token|authorization|api_key|apikey|key|code|client_secret|secret|password|passwd|pwd|session|sessionid|session_id|sid|jwt|sig|signature|x_amz_signature|x_amz_credential|x_amz_security_token|x_goog_signature|x_goog_credential|otp|ticket|assertion|samlresponse|saml_response|csrf|_csrf|xsrf|csrfmiddlewaretoken|authenticity_token|nonce)$/i;
+const HAR_FIELD = /^(password|passwd|pwd|passphrase|pin|secret|client_secret|token|access_token|id_token|refresh_token|auth_token|api_key|apikey|session|sessionid|session_id|otp|mfa_code|totp|cvv|cvc|card_number|ssn|private_key|jwt|cookie|authorization|assertion|csrf|_csrf|xsrf|csrfmiddlewaretoken|authenticity_token|access_key|secret_key|private_token)$/i;
+const HAR_SUFFIX = /(^|_)(password|passwd|secret|token|csrf|xsrf|api_key|apikey|access_key|secret_key|private_key|private_token|session_id|sessionid)$/i;
+const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
+const MAX_HAR = 60 * 1048576;
+const MAX_PREVIEW = 1048576;
+const PLACEHOLDER = "In DevTools: Network tab › right-click › Save all as HAR, then open the file here.";
+const R = "REDACTED";
+const TEXT_MIME = /json|text\/|javascript|xml|x-www-form-urlencoded|graphql/i;
+
+// user[password], userPassword, X-Api-Key → password, user_password, x_api_key
+const normName = (name) => {
+  const s = String(name || "");
+  const last = (s.match(/\[([^\]]*)\]$/) || [])[1];
+  return (last !== undefined && last !== "" ? last : s).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[-.\s]/g, "_").toLowerCase();
+};
+const harSecretName = (name) => { const n = normName(name); return !!n && (HAR_PARAM.test(n) || HAR_FIELD.test(n) || HAR_SUFFIX.test(n)); };
+// A secret-named field is redacted unless it is empty or clearly a placeholder.
+const realValue = (v) => { const s = String(v ?? ""); return !!s && s !== R && !/^\$\{\{[\s\S]*\}\}$|^\$\{[A-Z_][A-Z0-9_]*\}$|^<[^>]*>$|^\*+$|^(null|undefined|true|false)$/i.test(s); };
+
+// Known token formats and JWTs inside free text.
+function formatsIn(text) {
+  const out = [];
+  if (typeof text !== "string" || text.length < 8) return out;
+  for (const [re, label] of SECRET_FORMATS) for (const m of text.matchAll(re)) out.push({ value: m[0], label });
+  for (const m of text.matchAll(JWT)) if (!out.some((x) => x.value.includes(m[0]))) out.push({ value: m[0], label: "JWT" });
+  return out;
+}
+function scrubFormats(s, add, where) {
+  for (const f of formatsIn(s)) { add("high", `${f.label} in ${where}`, f.value); s = s.split(f.value).join(R); }
+  return s;
+}
+
+// Walk parsed JSON. Redacts secret-named fields and known formats in place.
+function scrubJson(node, add, where) {
+  if (Array.isArray(node)) return node.map((x) => scrubJson(x, add, where));
+  if (node && typeof node === "object") {
+    for (const k of Object.keys(node)) {
+      const v = node[k];
+      if (harSecretName(k) && v !== null && v !== "" && v !== R) {
+        if (typeof v === "object") { add("high", `${where} field “${k}”`, JSON.stringify(v)); node[k] = R; }
+        else if (realValue(v)) { add("high", `${where} field “${k}”`, String(v)); node[k] = R; }
+      } else node[k] = scrubJson(v, add, where);
+    }
+    return node;
+  }
+  if (typeof node === "string") return scrubFormats(node, add, where);
+  return node;
+}
+
+// Body text: JSON, form-encoded, multipart, or anything else.
+function scrubBody(text, mime, add, where) {
+  if (typeof text !== "string" || !text) return text;
+  let found = 0;
+  const count = (...a) => { found++; add(...a); };
+  const t = text.trim();
+  if (/json/i.test(mime || "") || /^[[{]/.test(t)) {
+    try { const out = JSON.stringify(scrubJson(JSON.parse(t), count, where)); return found ? out : text; } catch (e) { /* not plain JSON: fall through */ }
+  }
+  const boundary = (String(mime || "").match(/boundary=("?)([^";]+)\1/i) || [])[2];
+  if (boundary) {
+    return text.split("--" + boundary).map((part) => {
+      const m = part.match(/name="([^"]*)"[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n([\s\S]*?)(\r?\n)?$/);
+      if (m && !/filename=/i.test(part.split(/\r?\n\r?\n/)[0]) && harSecretName(m[1]) && realValue(m[2])) { add("high", `${where} field “${m[1]}”`, m[2]); return part.slice(0, part.length - m[2].length - (m[3] || "").length) + R + (m[3] || ""); }
+      return scrubFormats(part, add, where);
+    }).join("--" + boundary);
+  }
+  if (/x-www-form-urlencoded/i.test(mime || "") || (/^[\w.%[\]-]+=[^&\s]*(&[\w.%[\]-]+=[^&\s]*)*$/.test(t) && t.length < 1000000)) {
+    return t.split("&").map((pair) => {
+      const i = pair.indexOf("=");
+      if (i < 0) return pair;
+      const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, " ")); } catch (e) { return x; } };
+      const name = dec(pair.slice(0, i)), value = dec(pair.slice(i + 1));
+      if (harSecretName(name) && realValue(value)) { add("high", `${where} field “${name}”`, value); return pair.slice(0, i + 1) + R; }
+      const f = formatsIn(value);
+      if (f.length) { f.forEach((x) => add("high", `${x.label} in ${where}`, x.value)); return pair.slice(0, i + 1) + R; }
+      return pair;
+    }).join("&");
+  }
+  // HTML, JavaScript, NDJSON, truncated JSON: "name": "value", name="x" value="y", and token formats.
+  let s = text.replace(/("([\w.[\]-]{2,64})"\s*:\s*")((?:[^"\\]|\\.){1,4096})(")/g, (all, a, name, v, z) => (harSecretName(name) && realValue(v) ? (add("high", `${where} field “${name}”`, v), a + R + z) : all));
+  s = s.replace(/(name=["']([\w.[\]-]{2,64})["'][^>]{0,200}?value=["'])([^"']{1,4096})(["'])/gi, (all, a, name, v, z) => (harSecretName(name) && realValue(v) ? (add("high", `${where} field “${name}”`, v), a + R + z) : all));
+  return scrubFormats(s, add, where);
+}
+
+// Query string, fragment, user info and token-shaped path parts of one URL.
+function scrubUrl(url, add) {
+  if (typeof url !== "string" || !url || /^data:/i.test(url)) return url;
+  const relative = !/^[a-z][a-z0-9+.-]*:/i.test(url);
+  let u;
+  try { u = new URL(url, "https://relative.invalid"); } catch (e) { return scrubFormats(url, add, "the URL"); }
+  let changed = false;
+  const fix = (params, part) => {
+    for (const [name, value] of [...params]) {
+      if (!value || value === R) continue;
+      const f = formatsIn(value);
+      if ((harSecretName(name) && realValue(value)) || f.length) {
+        add(f.length ? "high" : /^(code|sig|signature|nonce)$/i.test(name) ? "medium" : "high", `“${name}” in the URL ${part}`, value);
+        params.set(name, R);
+        changed = true;
+      }
+    }
+  };
+  fix(u.searchParams, "query");
+  if (u.hash.includes("=")) {
+    const h = new URLSearchParams(u.hash.slice(1));
+    const before = h.toString();
+    fix(h, "fragment");
+    if (h.toString() !== before) u.hash = h.toString();
+  }
+  if (u.username || u.password) { add("high", "User name and password in the URL", u.password || u.username); u.username = ""; u.password = ""; changed = true; }
+  const path = scrubFormats(u.pathname, add, "the URL path");
+  if (path !== u.pathname) { u.pathname = path; changed = true; }
+  if (!changed) return url;
+  return relative ? u.toString().replace(/^https:\/\/relative\.invalid/, "") : u.toString();
+}
+
+function scrubHeaders(list, add, side) {
+  if (!Array.isArray(list)) return list;
+  return list.map((h) => {
+    if (!h || typeof h.value !== "string" || !h.value || h.value === R) return h;
+    const name = String(h.name || "");
+    const lower = name.toLowerCase();
+    if (HAR_HEADERS.has(lower) || (harSecretName(name) && !/^(sec-|accept|content-|access-control-)/i.test(lower))) {
+      const sev = lower === "x-csrf-token" || lower === "x-xsrf-token" ? "medium" : "high";
+      const shown = lower === "cookie" || lower === "set-cookie" ? `${h.value.split(";")[0].split("=")[0]}=…` : "";
+      add(sev, `${name} ${side} header${shown ? ` (${shown})` : ""}`, h.value.replace(/^(Bearer|Basic|Token)\s+/i, ""));
+      return { ...h, value: R };
+    }
+    if (/^(location|referer|content-location|link|:path|origin|x-original-url|x-forwarded-uri)$/.test(lower) && /[?#@/]/.test(h.value)) {
+      const v = lower === "link" ? h.value.replace(/<([^>]*)>/g, (m, x) => `<${scrubUrl(x, add)}>`) : scrubUrl(h.value, add);
+      if (v !== h.value) return { ...h, value: v };
+    }
+    const f = formatsIn(h.value);
+    if (f.length) { f.forEach((x) => add("high", `${x.label} in the ${name} ${side} header`, x.value)); return { ...h, value: R }; }
+    return h;
+  });
+}
+
+function scrubCookies(list, add, side) {
+  if (!Array.isArray(list)) return list;
+  return list.map((c) => {
+    if (!c || !c.value || c.value === R) return c;
+    const v = String(c.value);
+    add(/sess|sid|auth|token|jwt|login|csrf|xsrf|remember|refresh|secret/i.test(String(c.name)) || v.length >= 16 ? "high" : "low", `Cookie “${c.name}” (${side})`, v);
+    return { ...c, value: R };
+  });
+}
+
+// Every other string (page titles, initiator stacks, WebSocket frames, comments).
+function scrubRest(node, add, where) {
+  if (Array.isArray(node)) return node.map((x) => scrubRest(x, add, where));
+  if (node && typeof node === "object") { for (const k of Object.keys(node)) node[k] = scrubRest(node[k], add, where); return node; }
+  if (typeof node === "string" && node.length >= 8 && node !== R) return scrubFormats(/^(https?:|wss?:)\/\//i.test(node) ? scrubUrl(node, add) : node, add, where);
+  return node;
+}
+
+const b64decode = (s) => { const bin = atob(s.replace(/\s+/g, "")); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new TextDecoder("utf-8", { fatal: true }).decode(bytes); };
+const b64encode = (s) => { const bytes = new TextEncoder().encode(s); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// opts: { bodies: drop response bodies }
+export function sanitizeHar(text, opts = {}) {
+  let har;
+  try { har = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch (e) {
+    return { error: "This is not valid JSON. A HAR file is the JSON that DevTools saves with “Export HAR”." };
+  }
+  const entries = har && har.log && Array.isArray(har.log.entries) ? har.log.entries : null;
+  if (!entries) return { error: "No requests found. Expected a HAR file with log › entries." };
+  const rows = [];
+  const values = new Set();
+  let skipped = 0;
+  let dropped = 0;
+  const collect = (findings) => (sev, where, value) => {
+    if (!value || String(value) === R) return;
+    values.add(String(value));
+    findings.push({ sev, where, masked: maskSecret(String(value)) });
+  };
+  for (const [i, e] of entries.entries()) {
+    if (!e || typeof e !== "object") continue;
+    const findings = [];
+    const add = collect(findings);
+    const req = e.request || {};
+    const res = e.response || {};
+    if (typeof req.url === "string") req.url = scrubUrl(req.url, add);
+    if (Array.isArray(req.queryString)) req.queryString = req.queryString.map((q) => (q && (values.has(String(q.value)) || (harSecretName(q.name) && realValue(q.value))) ? (values.has(String(q.value)) || add("high", `“${q.name}” in the URL query`, String(q.value)), { ...q, value: R }) : q));
+    req.headers = scrubHeaders(req.headers, add, "request");
+    res.headers = scrubHeaders(res.headers, add, "response");
+    req.cookies = scrubCookies(req.cookies, add, "sent");
+    res.cookies = scrubCookies(res.cookies, add, "set by the server");
+    if (req.postData) {
+      if (Array.isArray(req.postData.params))
+        req.postData.params = req.postData.params.map((p) => {
+          if (!p || typeof p.value !== "string") return p;
+          if (harSecretName(p.name) && realValue(p.value)) { add("high", `request body field “${p.name}”`, p.value); return { ...p, value: R }; }
+          return { ...p, value: scrubBody(p.value, "", add, "the request body") };
+        });
+      if (typeof req.postData.text === "string") req.postData.text = scrubBody(req.postData.text, req.postData.mimeType, add, "the request body");
+    }
+    const content = res.content || {};
+    if (typeof content.text === "string" && content.text) {
+      if (opts.bodies) { delete content.text; delete content.encoding; content.comment = "Response body removed by the Oply HAR sanitizer."; dropped++; }
+      else if (content.encoding === "base64") {
+        let decoded = null;
+        if (TEXT_MIME.test(content.mimeType || "")) try { decoded = b64decode(content.text); } catch (err) { decoded = null; }
+        if (decoded === null) skipped++;
+        else { const out = scrubBody(decoded, content.mimeType, add, "the response body"); if (out !== decoded) content.text = b64encode(out); }
+      } else content.text = scrubBody(content.text, content.mimeType, add, "the response body");
+    }
+    if (typeof res.redirectURL === "string" && res.redirectURL) res.redirectURL = scrubUrl(res.redirectURL, add);
+    scrubRest(e, add, "other request data");
+    let host = "", path = String(req.url || "");
+    try { const u = new URL(path); host = u.host; path = u.pathname + (u.search ? "?…" : ""); } catch (err) { /* keep the cleaned raw URL */ }
+    if (/^data:/i.test(path)) path = path.slice(0, 40) + "…";
+    if (path.length > 160) path = path.slice(0, 157) + "…";
+    rows.push({ index: i + 1, method: String(req.method || "GET"), status: res.status, host, path, mime: String(content.mimeType || "").split(";")[0], findings });
+  }
+  const pageFindings = [];
+  if (Array.isArray(har.log.pages)) scrubRest(har.log.pages, collect(pageFindings), "a page title");
+  if (pageFindings.length) rows.push({ index: 0, method: "PAGES", status: "", host: "", path: "page list", mime: "", findings: pageFindings });
+  // A value found once is removed everywhere it appears (an echoed token, a token inside HTML).
+  let out = JSON.stringify(har, null, 2);
+  let echoes = 0;
+  const forms = new Set();
+  for (const v of values) if (v.length >= 8) for (const f of [JSON.stringify(v).slice(1, -1), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+")]) if (f.length >= 8) forms.add(f);
+  if (forms.size) {
+    const re = new RegExp([...forms].sort((a, b) => b.length - a.length).map(reEscape).join("|"), "g");
+    out = out.replace(re, () => { echoes++; return R; });
+  }
+  const total = rows.reduce((n, r) => n + r.findings.length, 0);
+  return { rows, total, requests: entries.length, flagged: rows.filter((r) => r.findings.length).length, skipped, dropped, echoes, unique: values.size, sanitized: out + "\n" };
+}
+
+const HAR_SAMPLE = (() => {
+  // A made-up capture. Tokens are assembled at runtime so the source holds no token-shaped string.
+  const b64 = (o) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const jwt = b64({ alg: "HS256", typ: "JWT" }) + "." + b64({ sub: "user-1234", name: "Alex Example", exp: 1893456000 }) + ".c2lnbmF0dXJlLW5vdC1yZWFs";
+  const gh = "gh" + "p_" + "Ex4mpleOnlyNotARealToken0000000000ab";
+  const h = (name, value) => ({ name, value });
+  const entry = (method, url, status, reqHeaders, resHeaders, extra = {}) => ({
+    startedDateTime: "2026-12-07T09:30:00.000Z", time: 120,
+    request: { method, url, httpVersion: "HTTP/2", headers: reqHeaders, cookies: extra.cookies || [], queryString: [], headersSize: -1, bodySize: -1, ...(extra.postData ? { postData: extra.postData } : {}) },
+    response: { status, statusText: "", httpVersion: "HTTP/2", headers: resHeaders, cookies: extra.setCookies || [], content: { size: 0, mimeType: extra.mime || "application/json", ...(extra.body ? { text: extra.body } : {}) }, redirectURL: "", headersSize: -1, bodySize: -1 },
+    cache: {}, timings: { send: 1, wait: 100, receive: 19 },
+  });
+  return JSON.stringify({ log: { version: "1.2", creator: { name: "WebInspector", version: "537.36" }, entries: [
+    entry("POST", "https://app.example.com/api/login", 200, [h("Content-Type", "application/json")], [h("Set-Cookie", "session=s3ss10nValueNotReal42; Path=/; HttpOnly; Secure")], {
+      postData: { mimeType: "application/json", text: JSON.stringify({ email: "alex@example.com", password: "correct horse battery staple" }) },
+      setCookies: [{ name: "session", value: "s3ss10nValueNotReal42", httpOnly: true, secure: true }],
+      body: JSON.stringify({ ok: true, access_token: jwt, user: { id: 1234, name: "Alex Example" } }),
+    }),
+    entry("GET", "https://app.example.com/api/projects?page=2", 200, [h("Authorization", "Bearer " + jwt), h("Cookie", "session=s3ss10nValueNotReal42; theme=dark")], [h("Content-Type", "application/json")], {
+      cookies: [{ name: "session", value: "s3ss10nValueNotReal42" }, { name: "theme", value: "dark" }],
+      body: JSON.stringify({ projects: [{ id: 7, name: "Website", deploy_key: gh }] }),
+    }),
+    entry("GET", "https://cdn.example.com/files/report.pdf?X-Amz-Signature=abc123def456abc123def456&X-Amz-Expires=300", 200, [], [h("Content-Type", "application/pdf")], { mime: "application/pdf" }),
+    entry("GET", "https://app.example.com/callback#access_token=" + jwt + "&token_type=bearer", 302, [], [h("Location", "/home")], { mime: "text/html" }),
+    entry("GET", "https://app.example.com/static/app.css", 200, [h("Accept", "text/css")], [h("Content-Type", "text/css")], { mime: "text/css", body: "body{margin:0}" }),
+  ] } }, null, 2);
+})();
+
+const harclean = {
+  id: "harclean",
+  name: "HAR file sanitizer",
+  desc: "Remove cookies, tokens and passwords from a HAR file before you send it to support.",
+  category: "Privacy",
+  icon: "har",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "HAR file",
+        tools: `<button type="button" class="button small quiet" id="harclean-sample">Try a sample</button>${clearButton("harclean-input")}`,
+        body: `<div class="field"><label for="harclean-file">Open a .har file</label><input id="harclean-file" type="file" accept=".har,.json,application/json"><span class="hint">The file is read on this device. It is never uploaded. Up to 60 MB.</span></div><label for="harclean-input">Or paste the HAR JSON</label><textarea id="harclean-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="${PLACEHOLDER}"></textarea><fieldset class="har-opts"><legend>Also</legend><label class="check"><input type="checkbox" id="harclean-bodies"> Remove all response bodies</label><span class="hint">Cookies, auth headers, tokens in URLs and secret fields are always removed. Removing bodies also hides personal data that has no secret-looking name.</span></fieldset>`,
+        foot: `<p id="harclean-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "What was found",
+        tools: `${copyButton("harclean-output", "Copy clean copy")}<button type="button" class="button small" id="harclean-download" disabled>Download clean .har</button>`,
+        body: `<div class="table-scroll"><table class="data-table har-table"><caption class="sr-only">Requests with secrets</caption><thead><tr><th scope="col">Request</th><th scope="col">Removed</th></tr></thead><tbody id="harclean-table"><tr><td colspan="2">Open or paste a HAR file to check it.</td></tr></tbody></table></div><div class="field"><label for="harclean-output">Clean copy</label><textarea id="harclean-output" class="mono code" readonly spellcheck="false"></textarea><span class="hint">Every removed value becomes REDACTED, wherever else it appears in the file. The checks go by field names and known token formats, so read the copy before you share it, and sign out to end the captured session.</span></div>`,
+      }),
+    );
+    const input = $(root, "#harclean-input");
+    const summary = $(root, "#harclean-summary");
+    const output = $(root, "#harclean-output");
+    const dl = $(root, "#harclean-download");
+    const bodies = $(root, "#harclean-bodies");
+    const copyBtn = $(root, '[data-copy="harclean-output"]');
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let clean = "";
+    let name = "capture";
+    let fileText = null; // a large file is checked without putting it in the text box
+    function run() {
+      const text = fileText ?? input.value;
+      const body = $(root, "#harclean-table");
+      clean = "";
+      dl.disabled = true;
+      output.value = "";
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; body.innerHTML = `<tr><td colspan="2">Open or paste a HAR file to check it.</td></tr>`; return; }
+      const r = sanitizeHar(text, { bodies: bodies.checked });
+      if (r.error) { summary.dataset.state = "error"; summary.textContent = r.error; body.innerHTML = `<tr><td colspan="2">${esc(r.error)}</td></tr>`; return; }
+      clean = r.sanitized;
+      dl.disabled = false;
+      const big = clean.length > MAX_PREVIEW;
+      output.value = big ? `The clean copy is ${fmt(clean.length)}, too big to show here. Use Download clean .har.` : clean;
+      copyBtn.disabled = big;
+      const flagged = r.rows.filter((x) => x.findings.length);
+      const shown = flagged.slice(0, 400);
+      body.innerHTML = shown.length
+        ? shown.map((x) => `<tr><th scope="row"><span class="har-method">${esc(x.method)}</span> <span class="hint">${esc(String(x.status ?? ""))}</span><br><span class="mono har-url">${esc(x.host)}${esc(x.path)}</span></th><td><ul class="mcp-findings">${x.findings.map((f) => `<li><span class="hc-sev" data-sev="${f.sev}">${SEV_LABEL[f.sev]}</span> ${esc(f.where)} <span class="mono hint">${esc(f.masked)}</span></li>`).join("")}</ul></td></tr>`).join("") + (flagged.length > shown.length ? `<tr><td colspan="2">…and ${flagged.length - shown.length} more requests, all cleaned in the copy.</td></tr>` : "")
+        : `<tr><td colspan="2"><span class="hc-sev" data-sev="ok">No secrets found</span> in ${r.requests} request${r.requests === 1 ? "" : "s"}. Read the file before you share it: names and email addresses are not removed.</td></tr>`;
+      const extra = [r.echoes ? `${r.echoes} more cop${r.echoes === 1 ? "y" : "ies"} elsewhere in the file` : "", r.skipped ? `${r.skipped} binary bod${r.skipped === 1 ? "y" : "ies"} not scanned` : "", r.dropped ? `${r.dropped} response bod${r.dropped === 1 ? "y" : "ies"} removed` : ""].filter(Boolean).join(", ");
+      summary.dataset.state = r.total ? "error" : "ok";
+      summary.textContent = `${r.requests} request${r.requests === 1 ? "" : "s"}: ${r.total} secret${r.total === 1 ? "" : "s"} removed from ${r.flagged}${extra ? ` (${extra})` : ""}.`;
+    }
+    let timer = 0;
+    on(input, "input", () => { fileText = null; name = "capture"; input.placeholder = PLACEHOLDER; clearTimeout(timer); timer = setTimeout(run, 200); });
+    on(bodies, "change", run);
+    on($(root, "#harclean-sample"), "click", () => { fileText = null; name = "sample"; input.value = HAR_SAMPLE; run(); });
+    on($(root, "#harclean-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (file.size > MAX_HAR) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a HAR file under 60 MB.`; return; }
+      try {
+        name = file.name.replace(/\.(har|json)$/i, "") || "capture";
+        const text = await file.text();
+        fileText = text.length > MAX_PREVIEW ? text : null;
+        input.value = fileText ? "" : text;
+        input.placeholder = fileText ? `Checking ${file.name} (${fmt(file.size)}). Type or paste here to check other text instead.` : PLACEHOLDER;
+        run();
+      } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+      e.target.value = "";
+    });
+    on(dl, "click", () => { if (clean) download(clean, `${name}.clean.har`, "application/json"); });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+// ── GitHub Actions workflow checker ────────────────────────────────────────
+// Reads a workflow file (.github/workflows/*.yml) or a composite action.yml
+// and points out the well-known ways a workflow leaks secrets or runs a
+// stranger's code: pull_request_target with the PR's code, untrusted
+// ${{ }} text inside run: scripts, actions not pinned to a commit, a broad
+// GITHUB_TOKEN, self-hosted runners on pull requests and more.
+
+// A small YAML reader for the block style that workflows use: mappings,
+// sequences, quoted and plain scalars, | and > block text, one-line flow
+// [ ] and { }, comments, &anchors and *aliases. Every node keeps its
+// 1-based line number. Tags, merge keys and multi-document files are not supported.
+export function parseYaml(text) {
+  const raw = String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+  const lines = [];
+  const strip = (s) => {
+    let q = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q) { if (c === q && !(q === '"' && /(^|[^\\])(\\\\)*\\$/.test(s.slice(0, i)))) q = ""; else if (q === "'" && c === "'" && s[i + 1] === "'") i++; continue; }
+      if ((c === '"' || c === "'") && (i === 0 || /[\s:\-[{,]/.test(s[i - 1]))) q = c;
+      else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i).replace(/\s+$/, "");
+    }
+    return s.replace(/\s+$/, "");
+  };
+  raw.forEach((r, i) => {
+    if (/^\t/.test(r)) throw new YamlError("Tabs are not allowed for indentation in YAML", i + 1);
+    const s = strip(r);
+    if (/^---(\s|$)/.test(s) && lines.length) throw new YamlError("Only one YAML document is supported", i + 1);
+    if (!s.trim() || /^(---|\.\.\.)\s*$/.test(s) || /^%/.test(s)) return;
+    lines.push({ n: i + 1, ind: s.length - s.trimStart().length, text: s.trim() });
+  });
+  let pos = 0;
+  const peek = () => lines[pos];
+  const anchors = new Map();
+
+  function scalar(s, n) {
+    s = s.trim();
+    if (s.startsWith('"')) { try { return { t: "str", v: JSON.parse(s.replace(/\\\//g, "/")), line: n }; } catch (e) { return { t: "str", v: s.slice(1, -1), line: n }; } }
+    if (s.startsWith("'")) return { t: "str", v: s.slice(1, -1).replace(/''/g, "'"), line: n };
+    return { t: "str", v: s, line: n, plain: true };
+  }
+  function splitFlow(s) {
+    const out = [];
+    let depth = 0, q = "", cur = "";
+    for (const c of s) {
+      if (q) { cur += c; if (c === q) q = ""; continue; }
+      if (c === '"' || c === "'") q = c;
+      if (c === "[" || c === "{") depth++;
+      if (c === "]" || c === "}") depth--;
+      if (c === "," && depth === 0) { out.push(cur); cur = ""; continue; }
+      cur += c;
+    }
+    if (cur.trim()) out.push(cur);
+    return out.map((x) => x.trim()).filter(Boolean);
+  }
+  function flow(s, n) {
+    s = s.trim();
+    if (s.startsWith("[")) return { t: "seq", line: n, items: splitFlow(s.slice(1, -1)).map((x) => ({ line: n, value: flow(x, n) })) };
+    if (s.startsWith("{")) return { t: "map", line: n, items: splitFlow(s.slice(1, -1)).map((x) => { const i = x.search(/:(\s|$)/); return i < 0 ? { key: x, line: n, value: null } : { key: scalar(x.slice(0, i), n).v, line: n, value: flow(x.slice(i + 1), n) }; }) };
+    return scalar(s, n);
+  }
+  // Block text after | or >: every following raw line indented deeper than the parent.
+  function block(head, parentInd, n) {
+    const fold = head[0] === ">";
+    const keep = /\+/.test(head), chompStrip = /-/.test(head);
+    const body = [];
+    let i = n; // raw index of the next line (n is the 1-based number of the head line)
+    let ind = -1;
+    while (i < raw.length) {
+      const r = raw[i];
+      if (r.trim() === "") { body.push(""); i++; continue; }
+      const d = r.length - r.trimStart().length;
+      if (d <= parentInd) break;
+      if (ind < 0) ind = d;
+      if (d < ind) break;
+      body.push(r.slice(ind));
+      i++;
+    }
+    while (pos < lines.length && lines[pos].n <= i) pos++;
+    while (body.length && body[body.length - 1] === "" && !keep) body.pop();
+    let v = fold ? body.join("\n").replace(/([^\n])\n(?=[^\n ])/g, "$1 ") : body.join("\n");
+    if (!chompStrip && body.length) v += "\n";
+    return { t: "str", v, line: n, block: true, firstLine: n + 1 };
+  }
+  function keyOf(text) {
+    let m;
+    if ((m = text.match(/^"((?:[^"\\]|\\.)*)"\s*:(\s|$)/)) || (m = text.match(/^'((?:[^']|'')*)'\s*:(\s|$)/))) return { key: m[1], rest: text.slice(m[0].length) };
+    if ((m = text.match(/^([^\s"'[{#&*!|>%@`-][^:#"']*?|-[^\s][^:#"']*?)\s*:(\s|$)/))) return { key: m[1].trim(), rest: text.slice(m[0].length) };
+    return null;
+  }
+  function value(rest, ind, n) {
+    rest = rest.trim();
+    if (rest === "") {
+      const next = peek();
+      if (next && (next.ind > ind || (next.ind === ind && /^-(\s|$)/.test(next.text)))) return node(next.ind);
+      return { t: "null", v: null, line: n };
+    }
+    if (/^[|>][0-9+-]*$/.test(rest)) return block(rest, ind, n);
+    if (/^[[{]/.test(rest)) {
+      let s = rest;
+      const open = (x) => (x.match(/[[{]/g) || []).length - (x.match(/[\]}]/g) || []).length;
+      while (open(s) > 0 && peek()) { s += " " + peek().text; pos++; }
+      return flow(s, n);
+    }
+    const anchor = rest.match(/^&([^\s[\]{},]+)\s*/);
+    if (anchor) { const v = value(rest.slice(anchor[0].length), ind, n); anchors.set(anchor[1], v); return v; }
+    const alias = rest.match(/^\*([^\s[\]{},]+)$/);
+    if (alias) { if (!anchors.has(alias[1])) throw new YamlError(`Unknown alias *${alias[1]}`, n); return anchors.get(alias[1]); }
+    if (/^!/.test(rest)) throw new YamlError("YAML tags are not supported here", n);
+    // A quoted scalar may go on over several lines.
+    const unclosed = (x) => {
+      if (x[0] === "'") return !x.slice(1).replace(/''/g, "").includes("'");
+      for (let i = 1; i < x.length; i++) { if (x[i] === "\\") i++; else if (x[i] === '"') return false; }
+      return true;
+    };
+    if (/^["']/.test(rest) && unclosed(rest)) {
+      let start = pos;
+      while (unclosed(rest) && start < lines.length) { rest += " " + raw[lines[start].n - 1].trim(); start++; }
+      pos = start;
+    }
+    // A plain scalar may go on over more deeply indented lines.
+    if (!/^["']/.test(rest)) while (peek() && peek().ind > ind && !keyOf(peek().text)) { rest += " " + peek().text; pos++; }
+    return scalar(rest, n);
+  }
+  function mapping(ind) {
+    const items = [];
+    const line = peek().n;
+    while (peek() && peek().ind === ind && !/^-(\s|$)/.test(peek().text)) {
+      const l = peek();
+      const k = keyOf(l.text);
+      if (!k) throw new YamlError("Expected “key: value”", l.n);
+      pos++;
+      if (k.key !== "<<" && items.some((x) => x.key === k.key)) throw new YamlError(`Duplicate key “${k.key}”`, l.n);
+      items.push({ key: k.key, line: l.n, value: value(k.rest, ind, l.n) });
+    }
+    // <<: *anchor merges the anchored mapping's keys (keys written here win).
+    for (const m of items.filter((x) => x.key === "<<")) {
+      const sources = m.value && m.value.t === "seq" ? m.value.items.map((x) => x.value) : [m.value];
+      for (const src of sources) if (src && src.t === "map") for (const it of src.items) if (!items.some((x) => x.key === it.key)) items.push(it);
+    }
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].key === "<<") items.splice(i, 1);
+    if (peek() && peek().ind > ind) throw new YamlError("Unexpected indentation", peek().n);
+    return { t: "map", items, line };
+  }
+  function sequence(ind) {
+    const items = [];
+    const line = peek().n;
+    while (peek() && peek().ind === ind && /^-(\s|$)/.test(peek().text)) {
+      const l = peek();
+      const rest = l.text.slice(1).trimStart();
+      if (!rest) { pos++; items.push({ line: l.n, value: value("", ind, l.n) }); continue; }
+      const inner = ind + (l.text.length - rest.length);
+      if (keyOf(rest) || /^-(\s|$)/.test(rest)) { lines[pos] = { n: l.n, ind: inner, text: rest }; items.push({ line: l.n, value: node(inner) }); continue; }
+      pos++;
+      items.push({ line: l.n, value: value(rest, ind, l.n) });
+    }
+    return { t: "seq", items, line };
+  }
+  function node(ind) {
+    const l = peek();
+    if (!l) return { t: "null", v: null, line: 0 };
+    if (/^-(\s|$)/.test(l.text)) return sequence(l.ind);
+    if (keyOf(l.text)) return mapping(l.ind);
+    pos++;
+    return value(l.text, ind - 1, l.n);
+  }
+  if (!lines.length) return { t: "null", v: null, line: 0 };
+  const doc = node(lines[0].ind);
+  if (peek()) throw new YamlError("Unexpected text", peek().n);
+  return doc;
+}
+class YamlError extends Error {
+  constructor(message, line) { super(message); this.line = line; }
+}
+
+const get = (node, key) => (node && node.t === "map" ? (node.items.find((x) => x.key === key) || null) : null);
+const val = (node, key) => (get(node, key) || {}).value || null;
+const str = (node) => (node && node.t === "str" ? node.v : "");
+const entries = (node) => (node && node.t === "map" ? node.items : []);
+const list = (node) => (node && node.t === "seq" ? node.items.map((x) => x.value) : []);
+
+// Contexts an outside contributor controls (titles, bodies, branch names, commit messages).
+const UNTRUSTED_CTX = /\bgithub\.head_ref\b|\bgithub\.event\.(?!repository\b|inputs\b|sender\b|organization\b|enterprise\b|installation\b)(?![\w.*[\]'"-]*\.base\.)[\w.*[\]'"-]*?\b(title|body|message|head_ref|head_branch|label|page_name|default_branch|email|name|ref)\b/;
+// An expression that yields a context's text (not a true/false test of it).
+const UNTRUSTED = { test: (expr) => UNTRUSTED_CTX.test(expr) && !/==|!=|<=|>=|(?<![|&])[<>](?![|&])|!\s*[\w(]|\b(contains|startsWith|endsWith)\s*\(/.test(expr) };
+const EXPR = /\$\{\{([\s\S]*?)\}\}/g;
+const SHA = /^[0-9a-f]{40}$/;
+const PR_HEAD = /github\.event\.pull_request\.(head\.(sha|ref)|merge_commit_sha|number)|github\.event\.number|github\.head_ref|refs\/pull\/|github\.event\.workflow_run\.head_(sha|branch)|github\.event\.issue\.number/;
+
+// Which events start this workflow.
+function triggers(onNode) {
+  if (!onNode) return [];
+  if (onNode.t === "str") return [onNode.v];
+  if (onNode.t === "seq") return list(onNode).map(str);
+  return entries(onNode).map((x) => x.key);
+}
+
+// Is a uses: reference pinned to an immutable commit?
+export function pinState(ref) {
+  ref = String(ref || "").trim();
+  if (/^(\.\.?|\$)\//.test(ref)) return { kind: "local" };
+  if (/^docker:\/\//.test(ref)) return { kind: "docker", ok: /@sha256:[0-9a-f]{64}$/.test(ref) };
+  const at = ref.lastIndexOf("@");
+  if (at < 0) return { kind: "action", ok: false, missing: true, owner: ref.split("/")[0] };
+  const name = ref.slice(0, at), version = ref.slice(at + 1);
+  const owner = name.split("/")[0].toLowerCase();
+  return { kind: "action", ok: SHA.test(version), name, version, owner, first: owner === "actions" || owner === "github", branch: /^(main|master|dev|develop|trunk|latest|head|nightly|canary)$/i.test(version) };
+}
+
+export function checkWorkflow(text) {
+  let doc;
+  try { doc = parseYaml(text); } catch (e) {
+    return { error: `This YAML could not be read${e.line ? ` at line ${e.line}` : ""}: ${e.message}.` };
+  }
+  if (!doc || doc.t !== "map") return { error: "This is not a workflow. Paste a file from .github/workflows/ or an action.yml." };
+  const findings = [];
+  const add = (sev, line, rule, text, fix = "") => findings.push({ sev, line, rule, text, fix });
+  const isAction = !!get(doc, "runs") && !get(doc, "jobs");
+  const onItem = get(doc, "on") || get(doc, "true");
+  const events = triggers(onItem && onItem.value);
+  const jobsNode = val(doc, "jobs");
+  if (!isAction && !jobsNode) return { error: "No jobs found. A workflow needs on: and jobs:." };
+  const prt = events.includes("pull_request_target");
+  // Events that run with secrets and a write token but can be started by outsiders.
+  const privileged = events.filter((e) => ["pull_request_target", "workflow_run", "issue_comment"].includes(e));
+  const prEvents = events.filter((e) => ["pull_request", "pull_request_target", "issue_comment", "pull_request_review", "pull_request_review_comment", "workflow_run"].includes(e));
+  const topPerms = get(doc, "permissions");
+
+  if (prt)
+    add("medium", onItem.line, "prt", "Uses pull_request_target. It runs with your secrets and a write token, and since 2 December 2026 GitHub blocks it by default in public repositories unless an Actions event policy allows it.", "Use pull_request unless the job must write to the PR (labels, comments). Never build or run the PR's code in it.");
+  if (events.includes("workflow_run"))
+    add("low", onItem.line, "workflow-run", "Uses workflow_run. Artifacts and branch names from the triggering run may come from a fork.", "Treat downloaded artifacts as untrusted data: do not run them or put them in $GITHUB_ENV.");
+
+  if (!isAction) {
+    if (topPerms && str(topPerms.value) === "write-all") add("high", topPerms.line, "perms", "permissions: write-all gives every job a token that can push code, edit releases and change settings.", "Set permissions: contents: read at the top and raise single scopes per job.");
+  }
+
+  const jobs = isAction ? [{ key: "(composite action)", line: get(doc, "runs").line, value: val(doc, "runs") }] : entries(jobsNode);
+  let stepCount = 0;
+  const unscoped = [];
+  for (const job of jobs) {
+    const j = job.value;
+    const jp = get(j, "permissions");
+    if (jp && str(jp.value) === "write-all") add("high", jp.line, "perms", `Job “${job.key}” sets permissions: write-all.`, "List only the scopes the job needs, for example contents: read, pull-requests: write.");
+    if (!isAction && !topPerms && !jp && !get(j, "uses")) unscoped.push(job);
+    const runsOn = get(j, "runs-on");
+    if (runsOn && prEvents.length) {
+      const rv = runsOn.value;
+      const labels = rv && rv.t === "seq" ? list(rv).map(str) : rv && rv.t === "map" ? [str(val(rv, "group")), ...(val(rv, "labels") && val(rv, "labels").t === "seq" ? list(val(rv, "labels")).map(str) : [str(val(rv, "labels"))])] : [str(rv)];
+      if (labels.some((x) => /self-hosted/i.test(x))) add("medium", runsOn.line, "self-hosted", `Job “${job.key}” runs on a self-hosted runner and is started by ${prEvents.join(", ")}. Code from a fork could run on your machine and stay there.`, "Use GitHub-hosted runners for pull requests, or require approval for all outside contributors.");
+    }
+    // A reusable workflow call.
+    const jobUses = get(j, "uses");
+    if (jobUses) {
+      checkUses(str(jobUses.value), jobUses.line, add);
+      const sec = get(j, "secrets");
+      const p = pinState(str(jobUses.value));
+      if (sec && str(sec.value) === "inherit" && p.kind !== "local") add("medium", sec.line, "inherit", `Job “${job.key}” passes all your secrets (secrets: inherit) to a workflow in another repository.`, "Pass only the secrets it needs by name.");
+    }
+    const envNode = val(j, "env");
+    for (const e of entries(envNode)) if (e.key === "ACTIONS_ALLOW_UNSECURE_COMMANDS" && /^true$/i.test(str(e.value))) add("high", e.line, "unsecure-commands", "ACTIONS_ALLOW_UNSECURE_COMMANDS lets any log line set environment variables and PATH.", "Remove it and use $GITHUB_ENV and $GITHUB_PATH.");
+    for (const stepItem of list(val(j, "steps"))) {
+      stepCount++;
+      checkStep(stepItem, job.key, add, privileged);
+    }
+  }
+  for (const e of entries(val(doc, "env"))) if (e.key === "ACTIONS_ALLOW_UNSECURE_COMMANDS" && /^true$/i.test(str(e.value))) add("high", e.line, "unsecure-commands", "ACTIONS_ALLOW_UNSECURE_COMMANDS lets any log line set environment variables and PATH.", "Remove it and use $GITHUB_ENV and $GITHUB_PATH.");
+  if (unscoped.length)
+    add(privileged.length ? "high" : "medium", unscoped[0].line, "no-perms", `No permissions: block for ${unscoped.length === jobs.length ? "this workflow" : `job${unscoped.length === 1 ? "" : "s"} ${unscoped.map((x) => `“${x.key}”`).join(", ")}`}, so the GITHUB_TOKEN gets the repository default, which can be read and write.`, "Add permissions: contents: read at the top of the file and raise scopes per job only where needed.");
+
+  // Hard-coded tokens anywhere in the file, and hidden characters.
+  String(text).split(/\r?\n/).forEach((row, i) => {
+    for (const [re, label] of SECRET_FORMATS) for (const m of row.matchAll(new RegExp(re.source, "g"))) add("high", i + 1, "secret", `${label} written into the file: ${maskSecret(m[0])}.`, "Revoke it now, then store it as a repository secret and use ${{ secrets.NAME }}.");
+  });
+  const hidden = scanHidden(String(text)).findings.filter((f) => f.sev === "high" || f.kind === "invisible");
+  if (hidden.length) add("medium", hidden[0].line, "hidden", `${hidden.length} hidden or bidirectional character${hidden.length === 1 ? "" : "s"} (first: ${hidden[0].name}). Text can read differently from what runs.`, "Check the file with the Hidden character scanner.");
+
+  // The same finding on several lines is listed once, with the other lines.
+  const merged = new Map();
+  for (const f of findings) {
+    const k = f.sev + "|" + f.rule + "|" + f.text;
+    if (merged.has(k)) { const m = merged.get(k); if (m.line !== f.line && !m.also.includes(f.line)) m.also.push(f.line); }
+    else merged.set(k, { ...f, also: [] });
+  }
+  const order = { high: 0, medium: 1, low: 2 };
+  const out = [...merged.values()].sort((a, b) => order[a.sev] - order[b.sev] || a.line - b.line);
+  return { findings: out, jobs: jobs.length, steps: stepCount, events, isAction };
+}
+
+function checkUses(ref, line, add) {
+  const p = pinState(ref);
+  if (p.kind === "local") return;
+  if (p.kind === "docker") { if (!p.ok) add("medium", line, "pin", `Docker image ${ref} is not pinned to a digest, so a new push can change what runs.`, "Pin it as docker://image@sha256:<digest>."); return; }
+  if (p.missing) { add("high", line, "pin", `${ref} has no version after @. GitHub will not run it.`, "Add @ and a full commit SHA."); return; }
+  if (p.ok) return;
+  if (p.branch) add("high", line, "pin", `${ref} follows a branch. Every new commit to ${p.version} runs in your workflow without review.`, "Pin it to a full 40-character commit SHA, with the version in a comment.");
+  else if (p.first) add("low", line, "pin", `${ref} is pinned to a tag. Tags can be moved; GitHub's own actions are lower risk, but a SHA is still safer.`, "Pin to the commit SHA, for example actions/checkout@<sha> # v5.");
+  else add("medium", line, "pin", `Third-party action ${ref} is pinned to a tag that its owner (or an attacker with their account) can move to new code.`, "Pin it to a full 40-character commit SHA with the version in a comment, and let Dependabot update it.");
+}
+
+function checkStep(step, jobName, add, privileged) {
+  const prt = privileged.length > 0;
+  const ev = privileged.join(" / ");
+  if (!step || step.t !== "map") return;
+  const usesItem = get(step, "uses");
+  const uses = str(usesItem && usesItem.value);
+  const withNode = val(step, "with");
+  if (usesItem) checkUses(uses, usesItem.line, add);
+  const name = str(val(step, "name")) || uses || "a run step";
+  if (/^actions\/checkout@/i.test(uses)) {
+    const ref = get(withNode, "ref");
+    const repo = get(withNode, "repository");
+    if (prt && ((ref && PR_HEAD.test(str(ref.value))) || (repo && /head\.repo/.test(str(repo.value)))))
+      add("high", (ref || repo).line, "prt-checkout", `Checks out the pull request's own code inside ${ev} (job “${jobName}”). A fork can change the build scripts and read your secrets or push with your token.`, "Move the build to a pull_request workflow, or check out the code into a folder you never run, without secrets.");
+    const persist = get(withNode, "persist-credentials");
+    if (!persist || !/^false$/i.test(str(persist.value))) add("low", usesItem.line, "persist", "actions/checkout keeps the GITHUB_TOKEN in .git/config for every later step in the job.", "Add with: persist-credentials: false unless a later step pushes.");
+  }
+  const scripts = [];
+  const runItem = get(step, "run");
+  if (runItem) scripts.push({ node: runItem.value, where: "run:" });
+  if (/^actions\/github-script@/i.test(uses)) { const s = get(withNode, "script"); if (s) scripts.push({ node: s.value, where: "github-script script:" }); }
+  for (const { node, where } of scripts) {
+    const body = str(node);
+    const base = node && node.block ? node.firstLine : node ? node.line : 0;
+    body.split("\n").forEach((row, i) => {
+      const line = base + (node && node.block ? i : 0);
+      for (const m of row.matchAll(EXPR)) {
+        const expr = m[1].trim();
+        if (UNTRUSTED.test(expr)) add("high", line, "injection", `Script injection in ${where} of “${name}”: \${{ ${expr} }} is pasted into the script before it runs, and anyone who opens an issue or PR controls that text.`, "Pass it through env: (for example TITLE: ${{ " + expr + " }}) and use \"$TITLE\" in the script.");
+        else if (/\bsecrets\./.test(expr) && /\btoJSON\s*\(\s*secrets\s*\)/i.test(expr)) add("high", line, "secrets", `toJSON(secrets) in ${where} of “${name}” exposes every secret to the script.`, "Pass only the secrets the step needs, through env:.");
+        else if (/\bsecrets\./.test(expr)) add("low", line, "secret-inline", `\${{ ${expr} }} is written into the script text of “${name}”.`, "Pass secrets through env: so they are not part of the script.");
+        else if (/\b(inputs|github\.event\.inputs)\./.test(expr)) add("low", line, "input", `\${{ ${expr} }} is pasted into the script of “${name}”. Anyone who can start the workflow can put shell code in it.`, "Pass it through env: and quote the variable.");
+      }
+      if (prt && /\bgh pr checkout\b|\bgit (fetch|checkout|pull)\b[^\n]*(pull\/|head_ref|head\.sha|head\.ref)/.test(row)) add("high", line, "prt-checkout", `“${name}” fetches the pull request's code inside ${ev} (job “${jobName}”).`, "Build untrusted code only in a pull_request workflow.");
+      if (/\b(curl|wget)\b[^|#\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/.test(row)) add("medium", line, "pipe-shell", `“${name}” downloads a script and runs it straight away.`, "Download a fixed version, check its checksum, then run it.");
+      if (/\$\{?GITHUB_(ENV|PATH)\b/.test(row) && [...row.matchAll(EXPR)].some((m) => UNTRUSTED.test(m[1]) || /\b(github\.event|inputs|github\.event\.inputs)\./.test(m[1]))) add("medium", line, "github-env", `“${name}” writes outside \${{ }} text into $GITHUB_ENV or $GITHUB_PATH. A value with a new line can set any variable or command for later steps.`, "Write fixed names only, and validate the value first.");
+    });
+  }
+  // Untrusted text in with: of an action that runs it as code.
+  const isScript = /^actions\/github-script@/i.test(uses);
+  for (const e of entries(withNode)) if (!(isScript && e.key === "script")) for (const m of str(e.value).matchAll(EXPR)) if (UNTRUSTED.test(m[1]) && /script|run|command|args/i.test(e.key)) add("medium", e.line, "injection", `\${{ ${m[1].trim()} }} goes into with: ${e.key} of “${name}”.`, "Pass it through env: instead.");
+}
+
+const GHA_SAMPLE = [
+  "name: PR checks",
+  "on:",
+  "  pull_request_target:",
+  "    types: [opened, synchronize]",
+  "",
+  "jobs:",
+  "  test:",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - uses: actions/checkout@v5",
+  "        with:",
+  "          ref: ${{ github.event.pull_request.head.sha }}",
+  "      - uses: some-org/setup-tool@v2",
+  "      - name: Greet",
+  "        run: |",
+  "          echo \"Thanks for: ${{ github.event.pull_request.title }}\"",
+  "          npm ci && npm test",
+  "      - name: Install helper",
+  "        run: curl -fsSL https://example.com/install.sh | bash",
+  "  label:",
+  "    runs-on: ubuntu-latest",
+  "    permissions:",
+  "      pull-requests: write",
+  "    steps:",
+  "      - uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9 # v5",
+  "",
+].join("\n");
+
+const actionscheck = {
+  id: "actionscheck",
+  name: "GitHub Actions workflow checker",
+  desc: "Find script injection, unpinned actions and risky triggers in a GitHub Actions workflow.",
+  category: "Developer",
+  icon: "ci",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Workflow YAML",
+        tools: `<button type="button" class="button small quiet" id="actionscheck-sample">Try a sample</button>${clearButton("actionscheck-input")}`,
+        body: `<label class="sr-only" for="actionscheck-input">Workflow YAML</label><textarea id="actionscheck-input" class="mono code" wrap="off" spellcheck="false" autocapitalize="off" placeholder="Paste a file from .github/workflows/, or an action.yml."></textarea><div class="field"><label for="actionscheck-file">Or open a workflow file</label><input id="actionscheck-file" type="file" accept=".yml,.yaml,text/yaml,text/plain"><span class="hint">The file is read on this device. Nothing is fetched or uploaded.</span></div>`,
+        foot: `<p id="actionscheck-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Risks",
+        body: `<div class="table-scroll"><table class="data-table gha-table"><caption class="sr-only">Workflow findings</caption><thead><tr><th scope="col">Line</th><th scope="col">Risk</th><th scope="col">Finding and fix</th></tr></thead><tbody id="actionscheck-table"><tr><td colspan="3">Paste a workflow to check it.</td></tr></tbody></table></div><p class="hint">Checks read the file only, like zizmor or actionlint would, but much simpler. They cannot see repository settings, branch protection or what an action's code does.</p>`,
+      }),
+    );
+    const input = $(root, "#actionscheck-input");
+    const summary = $(root, "#actionscheck-summary");
+    const body = $(root, "#actionscheck-table");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    function run() {
+      const text = input.value;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; body.innerHTML = `<tr><td colspan="3">Paste a workflow to check it.</td></tr>`; return; }
+      const r = checkWorkflow(text);
+      if (r.error) { summary.dataset.state = "error"; summary.textContent = r.error; body.innerHTML = `<tr><td colspan="3">${esc(r.error)}</td></tr>`; return; }
+      body.innerHTML = r.findings.length
+        ? r.findings.map((f) => `<tr data-rule="${esc(f.rule)}"><th scope="row"><button type="button" class="button small quiet gha-line" data-line="${f.line}" aria-label="Go to line ${f.line}">${f.line}</button></th><td><span class="hc-sev" data-sev="${f.sev}">${SEV_LABEL[f.sev]}</span></td><td>${esc(f.text)}${f.also.length ? `<br><span class="hint">Also on line${f.also.length === 1 ? "" : "s"} ${f.also.slice(0, 20).join(", ")}${f.also.length > 20 ? ` and ${f.also.length - 20} more` : ""}.</span>` : ""}${f.fix ? `<br><span class="hint">Fix: ${esc(f.fix)}</span>` : ""}</td></tr>`).join("")
+        : `<tr><td colspan="3"><span class="hc-sev" data-sev="ok">No problems found</span></td></tr>`;
+      const n = (s) => r.findings.filter((f) => f.sev === s).length;
+      summary.dataset.state = n("high") ? "error" : "ok";
+      summary.textContent = `${r.isAction ? "Composite action" : `${r.jobs} job${r.jobs === 1 ? "" : "s"}`}, ${r.steps} step${r.steps === 1 ? "" : "s"}${r.events.length ? `, on ${r.events.join(", ")}` : ""}: ${n("high")} high, ${n("medium")} medium, ${n("low")} low.`;
+    }
+    // Jump to a line in the input.
+    on(body, "click", (e) => {
+      const b = e.target.closest("[data-line]");
+      if (!b) return;
+      const line = Number(b.dataset.line);
+      const rows = input.value.split("\n");
+      const start = rows.slice(0, line - 1).reduce((n, x) => n + x.length + 1, 0);
+      input.focus();
+      input.setSelectionRange(start, start + (rows[line - 1] || "").length);
+      const lh = parseFloat(getComputedStyle(input).lineHeight) || 20;
+      input.scrollTop = Math.max(0, (line - 3) * lh);
+    });
+    let timer = 0;
+    on(input, "input", () => { clearTimeout(timer); timer = setTimeout(run, 150); });
+    on($(root, "#actionscheck-sample"), "click", () => { input.value = GHA_SAMPLE; run(); });
+    on($(root, "#actionscheck-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (file.size > 2 * 1048576) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a workflow under 2 MB.`; return; }
+      try { input.value = await file.text(); run(); } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+      e.target.value = "";
+    });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck];

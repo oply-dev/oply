@@ -56,6 +56,7 @@ export const TOOLS = [
   t("cidr", "IPv4 subnet calculator", "Find network, broadcast, mask, and usable host range.", "Developer", "/24", "extras", "ip cidr netmask"),
   t("alternatives", "App alternatives finder", "Browse a small editorial list of free or open-source alternatives.", "Developer", "alt", "extras", "replace software"),
   t("aicrawlers", "AI crawler robots.txt checker", "See which AI training, AI search and user-request crawlers your robots.txt lets in.", "Developer", "bot", "more", "robots.txt gptbot claudebot oai-searchbot perplexitybot google-extended ai bots block training seo llm"),
+  t("actionscheck", "GitHub Actions workflow checker", "Find script injection, unpinned actions and risky triggers in a GitHub Actions workflow.", "Developer", "ci", "more", "github actions workflow yaml ci pull_request_target pin sha permissions github_token script injection zizmor actionlint supply chain"),
 
   // Privacy
   t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),
@@ -66,6 +67,7 @@ export const TOOLS = [
   t("hiddenchars", "Hidden character scanner", "Find invisible characters and hidden instructions in prompts and agent rule files.", "Privacy", "⍰", "more", "zero width unicode tag bidi prompt injection agents.md claude.md cursorrules homoglyph"),
   t("redact", "Image redactor", "Black out or pixelate private parts of a screenshot, then save a clean copy.", "Privacy", "▇", "more", "censor blur hide screenshot pixelate black box"),
   t("mcpcheck", "MCP config checker", "Check an MCP config for plaintext secrets, unpinned packages and risky servers.", "Privacy", "mcp", "more", "mcp.json claude desktop cursor vscode agent server token secret npx uvx supply chain audit lint"),
+  t("harclean", "HAR file sanitizer", "Remove cookies, tokens and passwords from a HAR file before you send it to support.", "Privacy", "har", "more", "har network log devtools export cookies bearer token jwt session redact scrub sanitize support"),
 
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),

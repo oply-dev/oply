@@ -928,3 +928,16 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .crawl-notes { margin-block-end: var(--s-3); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }
 .mcp-transport { display: inline-block; padding: 0 6px; border: 1px solid var(--edge); border-radius: 4px; font-size: var(--t-xs); font-weight: 700; }
 .mcp-launch { font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+/* ── HAR file sanitizer and GitHub Actions workflow checker (js/more.js) ── */
+.har-opts { display: grid; gap: var(--s-2); margin: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); min-inline-size: 0; }
+.har-opts legend { padding-inline: 4px; font-size: var(--t-sm); font-weight: 650; }
+.har-table th[scope="row"], .gha-table th[scope="row"] { inline-size: auto; color: var(--ink); font-weight: 600; }
+.har-table th[scope="col"]:first-child { inline-size: 38%; }
+.har-method { display: inline-block; padding: 0 6px; border: 1px solid var(--edge); border-radius: 4px; font-size: var(--t-xs); font-weight: 700; }
+.har-url { font-size: var(--t-xs); font-weight: 400; overflow-wrap: anywhere; }
+.gha-table th[scope="col"]:first-child { inline-size: 4.5rem; }
+.gha-table th[scope="col"]:nth-child(2) { inline-size: 6.5rem; }
+.gha-table th[scope="col"]:nth-child(3), .har-table th[scope="col"]:nth-child(2) { inline-size: auto; }
+.gha-table td { overflow-wrap: anywhere; }
+.gha-line { min-inline-size: 2.75rem; font-variant-numeric: tabular-nums; }
