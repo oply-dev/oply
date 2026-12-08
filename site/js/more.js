@@ -1900,7 +1900,7 @@ function deepSecrets(node, path, push, skip) {
 
 // Split "Bash(npm run test:*)" into tool and spec.
 export function parseRule(rule) {
-  const m = String(rule).match(/^\s*([A-Za-z_][\w-]*(?:__[\w*.-]+)*)\s*(?:\(([\s\S]*)\))?\s*$/);
+  const m = String(rule).match(/^\s*([A-Za-z_][\w*.-]*)\s*(?:\(([\s\S]*)\))?\s*$/);
   if (!m) return { tool: "", spec: undefined };
   return { tool: m[1], spec: m[2] === undefined ? undefined : m[2].trim() };
 }

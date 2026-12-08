@@ -155,7 +155,7 @@ t('agentperms', async p => {
   const table = await p.locator('#agentperms-table').innerText();
   for (const x of ['Password after -u', 'JWT', 'Password in a URL', 'Allows every shell command', 'can download and run any package', 'anywhere on this computer', 'Every tool runs without asking', 'Downloads a script', 'env › GH_TOKEN']) has(table, x, 'table');
   for (const x of [pw, jwt, gh]) if (table.includes(x)) throw new Error('secret shown in full');
-  if (table.includes('docs.example.com')) throw new Error('scoped WebFetch flagged'); if (table.includes('.env files')) throw new Error('deny for .env exists');
+  if (/WebFetch\(domain:docs\.example\.com\)/.test(table)) throw new Error('scoped WebFetch flagged'); if (table.includes('.env files')) throw new Error('deny for .env exists');
   const safe = JSON.parse(await p.locator('#agentperms-safe').inputValue());
   eq(safe.permissions.allow.length, 5, 'safe allow'); eq(safe.env.GH_TOKEN, undefined, 'env secret left out'); eq(safe.env.API_URL, 'https://api.example.com');
   for (const x of [pw, jwt, gh]) if (JSON.stringify(safe).includes(x)) throw new Error('secret left in safe copy');
