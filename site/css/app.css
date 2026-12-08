@@ -941,3 +941,29 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .gha-table th[scope="col"]:nth-child(3), .har-table th[scope="col"]:nth-child(2) { inline-size: auto; }
 .gha-table td { overflow-wrap: anywhere; }
 .gha-line { min-inline-size: 2.75rem; font-variant-numeric: tabular-nums; }
+
+/* ── Claude Code permissions checker and DMARC report viewer (js/more.js) ── */
+.perm-table th[scope="row"], .dmarc-table th[scope="row"] { inline-size: auto; color: var(--ink); font-weight: 600; }
+.perm-table th[scope="col"]:first-child { inline-size: 9rem; }
+.perm-table th[scope="col"]:nth-child(2) { inline-size: 30%; }
+.perm-table th[scope="row"] .hint { overflow-wrap: anywhere; }
+.perm-rule { font-size: var(--t-xs); overflow-wrap: anywhere; }
+.dmarc-overview { display: grid; gap: var(--s-3); margin-block-end: var(--s-3); }
+.dmarc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--s-2); margin: 0; }
+.dmarc-facts div { padding: var(--s-2) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); min-inline-size: 0; }
+.dmarc-facts dt { color: var(--ink-2); font-size: var(--t-xs); font-weight: 650; }
+.dmarc-facts dd { margin: 0; overflow-wrap: anywhere; font-size: var(--t-sm); }
+.dmarc-bar { display: flex; block-size: 14px; overflow: hidden; border: 1px solid var(--edge); border-radius: 999px; background: var(--surface-2); }
+.dmarc-seg, .dmarc-key { display: block; block-size: 100%; }
+.dmarc-seg[data-kind="pass"], .dmarc-key[data-kind="pass"] { background: var(--ok); }
+.dmarc-seg[data-kind="unaligned"], .dmarc-key[data-kind="unaligned"] { background: var(--warn-ink); }
+.dmarc-seg[data-kind="fail"], .dmarc-key[data-kind="fail"] { background: var(--danger); }
+.dmarc-legend { display: flex; flex-wrap: wrap; gap: var(--s-3); margin: 0; padding: 0; list-style: none; font-size: var(--t-sm); }
+.dmarc-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.dmarc-key { display: inline-block; inline-size: 12px; block-size: 12px; border-radius: 3px; }
+.dmarc-key[data-kind="unaligned"] { outline: 1px solid var(--edge); }
+.dmarc-table th[scope="col"]:first-child { inline-size: 32%; }
+.dmarc-ip { overflow-wrap: anywhere; }
+.dmarc-table td { overflow-wrap: anywhere; }
+.dmarc-count { font-variant-numeric: tabular-nums; font-weight: 400; }
+.dmarc-note { display: block; margin-block-start: 4px; font-size: var(--t-xs); color: var(--ink-2); }

@@ -1,6 +1,7 @@
 // Newer tools: the hidden character scanner, the image redactor, the AI
 // crawler robots.txt checker, the MCP config checker, the HAR file sanitizer
-// and the GitHub Actions workflow checker.
+// the GitHub Actions workflow checker, the Claude Code permissions checker
+// and the DMARC report viewer.
 // All of them run on this device only. Nothing is uploaded or stored.
 import { $, esc, io, pane, copyButton, clearButton, download, fmt, toast } from "./common.js";
 
@@ -724,7 +725,7 @@ const SECRET_RE = /(TOKEN(?![a-z])|SECRET|PASSW(OR)?D|PASSPHRASE|API_?KEY|ACCESS
 const secretName = (name) => SECRET_RE.test(String(name).replace(/-/g, "_"));
 const isPlaceholder = (v) =>
   !v || v.length < 8 || /\$\{[^}]*\}|\$\([^)]*\)|^\$[A-Z_][A-Z0-9_]*$|^%[A-Z_]+%$/i.test(v) || /^<[^>]*>$/.test(v) ||
-  /^(your|my|xxx+|\*+|changeme|change_me|replace|example|placeholder|todo|insert|enter|dummy)([-_\s.]|$)/i.test(v) || /^(none|null|false|true|undefined)$/i.test(v) || /^x{6,}$/i.test(v) ||
+  /^(your|my|xxx+|\*+|changeme|change_me|replace|example|placeholder|todo|insert|enter|dummy|redacted)([-_\s.]|$)/i.test(v) || /^(none|null|false|true|undefined)$/i.test(v) || /^x{6,}$/i.test(v) ||
   /^(\/|~\/|\.\.?\/|[A-Z]:\\)/i.test(v) || /^https?:\/\/[^@]*$/i.test(v);
 // Show a known prefix (ghp_, sk-…) or the first 3 characters of a long value only.
 export const maskSecret = (v) => {
@@ -1820,4 +1821,676 @@ const actionscheck = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck];
+// ── Claude Code permissions checker ────────────────────────────────────────
+// Reads a Claude Code settings file (.claude/settings.json,
+// .claude/settings.local.json, ~/.claude/settings.json or the allowedTools
+// lists in ~/.claude.json). "Yes, and don't ask again" saves the exact command
+// as an allow rule, so a token typed into a command ends up in plain text.
+// This finds those secrets, allow rules that are wider than they look, and
+// risky settings, and gives a copy with the secret-bearing rules taken out.
+
+const PERM_KEYS = ["allow", "ask", "deny"];
+const SHELLS = new Set(["bash", "sh", "zsh", "fish", "dash", "ksh", "python", "python3", "python2", "node", "deno", "bun", "ruby", "perl", "php", "pwsh", "powershell", "osascript", "eval", "exec", "env", "xargs", "sudo", "su", "doas", "command", "nohup", "timeout", "watch", "nice", "time"]);
+const RUNS_PACKAGES = new Set(["npx", "bunx", "uvx", "pipx", "dlx"]);
+const SENDS = new Set(["curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "http", "https", "xh"]);
+const DESTROYS = new Set(["rm", "rmdir", "dd", "mkfs", "shred", "chmod", "chown", "kill", "killall", "pkill", "truncate"]);
+const SECRET_PATHS = /(^|[\/*])(\.env(\.[\w.-]+)?|\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.docker|\.kube|\.config\/gh|\.git-credentials|secrets?|credentials?(\.json)?|id_[a-z0-9]+|[\w.-]*\.pem|[\w.-]*\.key)(\/|$|\*)/i;
+const SAMPLE_ENV = /\.env\.(example|sample|template|dist|defaults)$/i;
+// In Claude Code rules, //path is absolute, ~/path is the home folder and /path is relative to the settings file.
+const OUTSIDE_PATH = /^(\/\/|~(\/|$)|\$HOME(\/|$))/;
+const BROAD_PATH = /^(\/\/|~|~\/|\$HOME\/?)(\*\*)?(\/\*\*)?$/;
+const MORE_FORMATS = [
+  [/\bgsk_[A-Za-z0-9]{40,}/g, "Groq API key"], [/\bpplx-[A-Za-z0-9]{40,}/g, "Perplexity API key"], [/\bya29\.[A-Za-z0-9_-]{30,}/g, "Google OAuth token"],
+  [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, "SendGrid key"], [/\bpypi-[A-Za-z0-9_-]{40,}/g, "PyPI token"], [/\bsbp_[a-f0-9]{40}/g, "Supabase token"],
+  [/\btvly-[A-Za-z0-9-]{20,}/g, "Tavily API key"], [/\bshp(at|ss|ca|pa)_[a-fA-F0-9]{32}/g, "Shopify token"], [/\bdop_v1_[a-f0-9]{64}/g, "DigitalOcean token"],
+  [/\br8_[A-Za-z0-9]{30,}/g, "Replicate token"], [/\blin_api_[A-Za-z0-9]{30,}/g, "Linear API key"], [/\bre_[A-Za-z0-9]{8,}_[A-Za-z0-9]{16,}/g, "Resend API key"],
+];
+
+const plainEnough = (v) => !!v && v.length >= 4 && !/^(\$\{?[A-Za-z_][\w]*\}?|\$\([^)]*\)|%[A-Z_]+%|<[^>]*>|\*+|•+|REDACTED|x{4,}|\.\.\.)$/i.test(v) && !/^(\$|-|\/|~|\.\.?\/|@|file:|https?:\/\/[^@]*$)/i.test(v) && !/^(true|false|null|none|yes|no)$/i.test(v);
+const unquote = (v) => v.replace(/^(["'])([\s\S]*)\1$/, "$2");
+
+// Secrets inside one shell command (or any string that may be one).
+export function commandSecrets(cmd) {
+  const s = String(cmd);
+  const found = [];
+  // ctx is the matched text around the value, so a short value such as
+  // "postgres" is masked where it is a password, not everywhere.
+  const add = (value, label, strict = false, ctx = "") => {
+    value = unquote(String(value || "").trim()).replace(/["'`]+$/, "");
+    if (value.endsWith(")") && !value.includes("(")) value = value.replace(/\)+$/, "");
+    if (!value || found.some((f) => f.value === value)) return;
+    if (strict !== "format" && (!plainEnough(value) || (!strict && isPlaceholder(value)))) return;
+    found.push({ value, label, ctx: ctx && ctx.includes(value) ? ctx : value });
+  };
+  for (const [re, label] of [...SECRET_FORMATS, ...MORE_FORMATS]) for (const m of s.matchAll(re)) add(m[0], label, "format", m[0]);
+  for (const m of s.matchAll(JWT)) add(m[0], "JWT", "format", m[0]);
+  for (const m of s.matchAll(/\bcookie\s*:\s*([^"'\\\n]+)/gi)) for (const part of m[1].split(";")) { const kv = part.split("="); if (kv.length > 1) add(kv.slice(1).join("=").trim(), "Cookie", true, part); }
+  for (const m of s.matchAll(/\b(authorization|proxy-authorization|x-[\w-]*(?:key|token|secret|auth)[\w-]*|[\w-]*api-?key|[\w-]*auth-?token|[\w-]*access-?token)\s*:\s*(?:(?:bearer|basic|token|bot)\s+)?([^\s"'\\]{6,})/gi))
+    add(m[2], `${m[1]} header`, true, m[0]);
+  for (const m of s.matchAll(/(?:^|[\s;&|(`:])(?:export\s+|set\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|)`]+)/g)) {
+    const name = m[1];
+    const v = unquote(m[2]);
+    if (/^(DATABASE_URL|[A-Z_]*_URL|[A-Z_]*_URI|[A-Z_]*_DSN)$/i.test(name)) { const u = v.match(/^[a-z][\w+.-]*:\/\/[^\s:@\/]*:([^\s@\/]+)@/i); if (u) add(u[1], `Password in ${name}`, true, m[0]); continue; }
+    if (secretName(name) || /^PG(PASSWORD)$|^MYSQL_PWD$|^SSHPASS$|^_auth(Token)?$|^_password$/i.test(name)) add(v, `Value of ${name}`, true, m[0]);
+  }
+  for (const m of s.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/([^\s:@\/"'$]+):([^\s@\/"']+)@/gi)) add(m[2], "Password in a URL", true, m[0]);
+  for (const m of s.matchAll(/\bhttps?:\/\/([A-Za-z0-9_-]{20,})@/g)) add(m[1], "Token in a URL", true, m[0]);
+  if (/\b(curl|wget|http|https|xh|httpie)\b/.test(s)) for (const m of s.matchAll(/(?:^|\s)(?:-u|--user)(?:\s+|=)["']?([^\s"':]+):([^\s"']+)/g)) if (!/^\d+$/.test(m[2])) add(m[2], "Password after -u", true, m[0]);
+  for (const m of s.matchAll(/--(password|passwd|pass|token|api-?key|secret|access-token|auth-token|client-secret|oauth2-bearer)(?:=|\s+)("[^"]*"|'[^']*'|[^\s]+)/gi)) add(m[2], `--${m[1]} value`, true, m[0]);
+  for (const m of s.matchAll(/["']?\b(password|passwd|api_key|apikey|api-key|access_token|refresh_token|client_secret|secret_key|private_token|auth_token)["']?\s*[:=]\s*["']?([^"'&\s,}]{4,})/gi)) add(m[2], `${m[1]} value`, true, m[0]);
+  if (/\bredis-cli\b/.test(s)) for (const m of s.matchAll(/\s-a\s+("[^"]*"|'[^']*'|\S+)/g)) add(m[1], "redis-cli password", true, m[0]);
+  if (/\bdocker\s+login\b/.test(s)) for (const m of s.matchAll(/\s-p\s+("[^"]*"|'[^']*'|\S+)/g)) add(m[1], "docker login password", true, m[0]);
+  for (const m of s.matchAll(/\bpass:("[^"]*"|'[^']*'|\S+)/g)) add(m[1], "openssl password", true, m[0]);
+  if (/\b(mysql|mariadb|mysqldump|mysqladmin)\b/.test(s)) for (const m of s.matchAll(/\s-p([^\s"'-][^\s"']{3,})/g)) add(m[1], "MySQL -p password", true, m[0]);
+  for (const m of s.matchAll(/\bsshpass\s+-p\s*("[^"]*"|'[^']*'|\S+)/g)) add(m[1], "sshpass password", true, m[0]);
+  for (const m of s.matchAll(/[?&](access_token|token|api_key|apikey|key|secret|password|auth|sig|signature|client_secret)=([^&\s"'#]+)/gi)) add(m[2], `${m[1]} in a URL`, true, m[0]);
+  return found;
+}
+
+// Secrets in any string under a secret-sounding key, or in a known token format.
+function deepSecrets(node, path, push, skip) {
+  if (Array.isArray(node)) node.forEach((x, i) => deepSecrets(x, `${path}[${i}]`, push, skip));
+  else if (node && typeof node === "object") for (const [k, v] of Object.entries(node)) {
+    const p = path ? `${path} › ${k}` : k;
+    if (!path && skip.has(k)) continue;
+    if (typeof v === "string") { const s = [...(secretName(k) ? secretsIn(v, k) : []), ...commandSecrets(v)].filter((x, i, a) => a.findIndex((y) => y.value === x.value) === i); if (s.length) push(p, k, v, s); }
+    else deepSecrets(v, p, push, skip);
+  }
+}
+
+// Split "Bash(npm run test:*)" into tool and spec.
+export function parseRule(rule) {
+  const m = String(rule).match(/^\s*([A-Za-z_][\w-]*(?:__[\w*.-]+)*)\s*(?:\(([\s\S]*)\))?\s*$/);
+  if (!m) return { tool: "", spec: undefined };
+  return { tool: m[1], spec: m[2] === undefined ? undefined : m[2].trim() };
+}
+
+const firstWord = (cmd) => {
+  const words = String(cmd).trim().split(/\s+/).filter((w) => !/^[A-Za-z_][\w]*=/.test(w));
+  return { word: (words[0] || "").split(/[\\/]/).pop().toLowerCase(), second: (words[1] || "").toLowerCase() };
+};
+
+// Findings for one permission rule. list is allow, ask or deny.
+export function checkRule(rule, list) {
+  const out = [];
+  const { tool, spec } = parseRule(rule);
+  if (list === "deny") return out;
+  const lift = (sev) => (list === "ask" ? (sev === "high" ? "medium" : "low") : sev);
+  if (!tool) { out.push({ sev: "low", text: "Not a rule Claude Code understands. Rules look like Bash(npm run test:*), Read(./src/**) or WebFetch(domain:example.com)." }); return out; }
+  if (tool === "Bash") {
+    const s = spec ?? "";
+    const prefix = /(:\*|\s\*|\*)$/.test(s);
+    const head = s.replace(/(:\*|\s\*|\*)$/, "").trim();
+    if (!head) { out.push({ sev: lift("high"), text: "Allows every shell command without asking." }); return out; }
+    const { word, second } = firstWord(head);
+    const rest = head.split(/\s+/).length;
+    const any = rest === 1 || (rest === 2 && /^-/.test(second));
+    if (prefix && SHELLS.has(word) && any) out.push({ sev: lift("high"), text: `${word} with any arguments can run any code, so this is close to allowing every command.` });
+    else if (prefix && (RUNS_PACKAGES.has(word) || (["npm", "pnpm", "yarn"].includes(word) && ["exec", "dlx", "x"].includes(second)) || rest === 1 && ["npm", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "go", "make", "docker", "podman", "kubectl", "terraform", "git", "gh", "aws", "gcloud", "az"].includes(word)))
+      out.push({ sev: lift("medium"), text: RUNS_PACKAGES.has(word) || ["exec", "dlx", "x"].includes(second) ? `${word}${RUNS_PACKAGES.has(word) ? "" : ` ${second}`} with any arguments can download and run any package.` : `${word} with any subcommand is wide (for example ${word === "git" ? "git push --force" : word === "docker" ? "docker run with your home folder mounted" : word === "gh" ? "gh repo delete" : word === "aws" || word === "gcloud" || word === "az" || word === "kubectl" || word === "terraform" ? "deleting cloud resources" : "running any script"}). Allow the subcommands you need, such as ${word} ${word === "git" ? "status" : word === "docker" ? "ps" : "test"}:*.` });
+    else if (prefix && SENDS.has(word) && any) out.push({ sev: lift("medium"), text: `${word} with any arguments can send files or secrets to any server.` });
+    else if (prefix && DESTROYS.has(word) && any) out.push({ sev: lift("medium"), text: `${word} with any arguments can delete or change files outside the project.` });
+    const file = head.split(/\s+/).slice(1).find((w) => SECRET_PATHS.test(w.replace(/^["']|["']$/g, "")) && !SAMPLE_ENV.test(w));
+    if (file && ["cat", "less", "more", "head", "tail", "grep", "rg", "cp", "scp", "tar", "zip", "base64", "xxd", "strings", "sed", "awk", "source", "."].includes(word)) out.push({ sev: lift("high"), text: `Reads a file that usually holds secrets (${file}) without asking.` });
+    if (/[;&|`]|\$\(/.test(head) && prefix) out.push({ sev: "low", text: "This prefix contains shell operators. Keep prefix rules to one simple command." });
+    if (!prefix && rest >= 4) out.push({ sev: "info", text: "An exact command, as saved by “Yes, and don't ask again”. It matches only this exact text." });
+  } else if (["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep"].includes(tool)) {
+    const p = (spec ?? "").replace(/\\/g, "/");
+    if (spec !== undefined && SECRET_PATHS.test(p) && !SAMPLE_ENV.test(p)) out.push({ sev: lift(tool === "Read" || tool === "Grep" || tool === "Glob" ? "high" : "medium"), text: `Lets Claude ${tool === "Read" || tool === "Grep" || tool === "Glob" ? "read" : "change"} files that usually hold secrets (${p}). Put this path in deny instead.` });
+    else if (spec !== undefined && BROAD_PATH.test(p)) out.push({ sev: lift(tool === "Read" || tool === "Grep" || tool === "Glob" ? "medium" : "high"), text: `${tool} anywhere ${p.startsWith("//") ? "on this computer" : "in your home folder"} (${p}), not only in the project.` });
+    else if (spec !== undefined && OUTSIDE_PATH.test(p) && tool !== "Read" && tool !== "Glob" && tool !== "Grep") out.push({ sev: lift("medium"), text: `${tool} outside the project (${p}) without asking.` });
+    else if (spec === undefined && tool !== "Read" && tool !== "Glob" && tool !== "Grep") out.push({ sev: "low", text: `${tool} without a path allows changes to any file in the project without asking.` });
+  } else if (tool === "WebFetch") {
+    if (spec === undefined || /^domain:\*?$/.test(spec)) out.push({ sev: lift("medium"), text: "Fetch from any website without asking. A page can carry instructions for the model, and a URL can carry your data out. List the domains you need: WebFetch(domain:docs.example.com)." });
+  } else if (/^mcp__\*?$|^mcp__[\w.-]+(__\*)?$/.test(tool)) {
+    out.push({ sev: "low", text: "Every tool from this MCP server runs without asking, including tools that write or delete." });
+  }
+  return out;
+}
+
+// Walk every string under a key named "command" (hooks, statusLine, apiKeyHelper).
+function commandsIn(node, path, push) {
+  if (Array.isArray(node)) node.forEach((x, i) => commandsIn(x, `${path}[${i}]`, push));
+  else if (node && typeof node === "object") for (const [k, v] of Object.entries(node)) { if (typeof v === "string" && (k === "command" || k === "url")) push(`${path}.${k}`, v); else commandsIn(v, `${path}.${k}`, push); }
+}
+
+const lineOf = (text, value) => {
+  const needle = JSON.stringify(String(value));
+  let i = text.indexOf(needle);
+  if (i < 0) i = text.indexOf(String(value));
+  return i < 0 ? 0 : text.slice(0, i).split("\n").length;
+};
+
+export function checkPerms(text) {
+  const src = text.replace(/^\uFEFF/, "");
+  const stripped = stripJsonc(src);
+  let config;
+  try { config = JSON.parse(stripped); } catch (e) {
+    const pos = Number((String(e.message).match(/position (\d+)/) || [])[1]);
+    let where = "";
+    if (Number.isFinite(pos)) { const before = stripped.slice(0, pos); where = ` at line ${before.split("\n").length}, column ${pos - before.lastIndexOf("\n")}`; }
+    return { error: `This is not valid JSON${where}. Paste the whole file, including the outer { }.` };
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return { error: "Expected a settings object such as { \"permissions\": { \"allow\": [ ... ] } }." };
+  const rows = [];
+  const secretValues = new Set();
+  const dropRules = new Set();
+  const dropEnv = new Set();
+  const found = []; // every secret with its context, for the safe copy
+  const note = (str, secrets) => { for (const x of secrets) { if (!x.ctx) x.ctx = x.value; secretValues.add(x.value); found.push(x); } };
+  const counts = { allow: 0, ask: 0, deny: 0 };
+  const row = (where, shown, findings, line = 0) => { if (findings.length) rows.push({ where, shown, findings, line }); };
+  // Replace a value inside its matched context (the last place it appears there).
+  const swap = (str, x, by) => { if (!x.ctx) x = { ...x, ctx: x.value }; const k = x.ctx.lastIndexOf(x.value); const to = x.ctx.slice(0, k) + by + x.ctx.slice(k + x.value.length); return str.includes(x.ctx) ? str.split(x.ctx).join(to) : str.split(x.value).join(by); };
+  const mask = (str, secrets) => { let out = String(str); for (const x of [...secrets].sort((a, b) => b.value.length - a.value.length)) out = swap(out, x, maskSecret(x.value)); return out; };
+  const ruleLists = [];
+  if (config.permissions && typeof config.permissions === "object") for (const k of PERM_KEYS) if (Array.isArray(config.permissions[k])) ruleLists.push({ list: k, rules: config.permissions[k], where: `permissions.${k}` });
+  if (Array.isArray(config.allowedTools)) ruleLists.push({ list: "allow", rules: config.allowedTools, where: "allowedTools" });
+  if (config.projects && typeof config.projects === "object") for (const [p, v] of Object.entries(config.projects)) if (v && Array.isArray(v.allowedTools)) ruleLists.push({ list: "allow", rules: v.allowedTools, where: `projects › ${p} › allowedTools` });
+  let envDeny = false;
+  for (const { list, rules, where } of ruleLists) {
+    rules.forEach((rule, i) => {
+      if (typeof rule !== "string") return;
+      counts[list]++;
+      if (list === "deny" && /^\s*Read(\(.*\.env.*\))?\s*$/.test(rule)) envDeny = true;
+      const secrets = commandSecrets(rule);
+      const findings = [];
+      if (secrets.length && list !== "deny") {
+        note(rule, secrets);
+        dropRules.add(rule);
+        findings.push({ sev: "high", rule: "secret", text: `Plain-text secret in this rule: ${secrets.map((x) => `${x.label} ${maskSecret(x.value)}`).join("; ")}. Rotate it, then remove the rule. Pass the secret from an environment variable instead.` });
+      } else if (secrets.length) {
+        note(rule, secrets);
+        findings.push({ sev: "medium", rule: "secret", text: `A deny rule holds a secret: ${secrets.map((x) => `${x.label} ${maskSecret(x.value)}`).join("; ")}. Deny rules do not need it.` });
+      }
+      findings.push(...checkRule(rule, list).map((f) => ({ rule: "rule", ...f })));
+      row(`${where} #${i + 1}`, mask(rule, secrets), findings, lineOf(src, rule));
+    });
+  }
+  const perms = config.permissions && typeof config.permissions === "object" ? config.permissions : {};
+  if (perms.defaultMode === "bypassPermissions") row("permissions.defaultMode", "bypassPermissions", [{ sev: "high", rule: "mode", text: "Every tool runs without asking, including file deletes and network calls. Use it only in a throwaway container or VM." }], lineOf(src, "bypassPermissions"));
+  else if (perms.defaultMode === "acceptEdits") row("permissions.defaultMode", "acceptEdits", [{ sev: "low", rule: "mode", text: "File edits are accepted without asking. Review the diff before you commit." }], lineOf(src, "acceptEdits"));
+  if (Array.isArray(perms.additionalDirectories)) for (const d of perms.additionalDirectories) if (typeof d === "string" && /^(\/|~|~\/|\$HOME\/?|[A-Z]:[\\/]?|\/Users\/?[^/]*\/?|\/home\/?[^/]*\/?)$/i.test(d.trim())) row("permissions.additionalDirectories", d, [{ sev: "medium", rule: "dirs", text: "This opens your whole home folder or disk to Claude, not one project." }], lineOf(src, d));
+  if (config.env && typeof config.env === "object") for (const [k, v] of Object.entries(config.env)) {
+    if (typeof v !== "string") continue;
+    const s = [...secretsIn(v, k), ...commandSecrets(v)].filter((x, i, a) => a.findIndex((y) => y.value === x.value) === i);
+    if (s.length) { note(v, s); dropEnv.add(k); row(`env › ${k}`, `${k}=${maskSecret(s[0].value)}`, [{ sev: "high", rule: "secret", text: "A secret in the env block is stored in plain text in this file. Set it in your shell or a secret manager, or use apiKeyHelper. The safe copy leaves this variable out." }], lineOf(src, `"${k}"`)); }
+  }
+  if (typeof config.apiKeyHelper === "string") { const s = commandSecrets(config.apiKeyHelper); if (s.length) { note(config.apiKeyHelper, s); row("apiKeyHelper", mask(config.apiKeyHelper, s), [{ sev: "high", rule: "secret", text: "The key helper command holds the key itself. Make it read the key from a keychain or secret manager." }], lineOf(src, config.apiKeyHelper)); } }
+  const hookish = {};
+  if (config.hooks) hookish.hooks = config.hooks;
+  if (config.statusLine) hookish.statusLine = config.statusLine;
+  commandsIn(hookish, "", (where, cmd) => {
+    const s = commandSecrets(cmd);
+    const f = [];
+    if (s.length) { note(cmd, s); f.push({ sev: "high", rule: "secret", text: `Plain-text secret in this command: ${s.map((x) => `${x.label} ${maskSecret(x.value)}`).join("; ")}.` }); }
+    if (/\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/.test(cmd)) f.push({ sev: "medium", rule: "hook", text: "Downloads a script and runs it every time this hook fires." });
+    else if (/\b(curl|wget|nc|ncat)\b/.test(cmd) && /(\s-d\b|--data|-F\b|--form|-X\s*POST|--upload-file|-T\b|--post-data)/.test(cmd)) f.push({ sev: "low", rule: "hook", text: "Sends data to a server each time it runs. Check where it goes and what it sends." });
+    row(where.replace(/^\./, ""), mask(cmd, s), f, lineOf(src, cmd));
+  });
+  if (config.enableAllProjectMcpServers === true) row("enableAllProjectMcpServers", "true", [{ sev: "medium", rule: "mcp", text: "Every server in a project's .mcp.json starts without asking. A cloned repository can start its own servers. List trusted ones in enabledMcpjsonServers instead." }], lineOf(src, "enableAllProjectMcpServers"));
+  if (config.mcpServers && typeof config.mcpServers === "object") row("mcpServers", Object.keys(config.mcpServers).join(", "), [{ sev: "info", rule: "mcp", text: "This file also has MCP servers. Check them with the MCP config checker." }], lineOf(src, "mcpServers"));
+  // Everything else: MCP server env and headers, ~/.claude.json keys, http hook headers.
+  const seen = new Set(secretValues);
+  deepSecrets(config, "", (where, key, v, s) => {
+    const fresh = s.filter((x) => !seen.has(x.value));
+    if (!fresh.length) return;
+    for (const x of fresh) seen.add(x.value);
+    note(v, fresh);
+    row(where, mask(v, fresh), [{ sev: "high", rule: "secret", text: `Plain-text secret: ${fresh.map((x) => `${x.label} ${maskSecret(x.value)}`).join("; ")}. Rotate it and keep it out of this file.` }], lineOf(src, v));
+  }, new Set(["permissions", "allowedTools", "env", "hooks", "statusLine", "apiKeyHelper"]));
+  const hidden = scanHidden(src).findings.filter((f) => f.sev === "high");
+  if (hidden.length) row(`line ${hidden[0].line}`, `${hidden.length} hidden character run${hidden.length === 1 ? "" : "s"}`, [{ sev: "high", rule: "hidden", text: "Invisible or direction-changing characters. A rule can look different from what Claude reads. Check with the Hidden character scanner." }], hidden[0].line);
+  const total = counts.allow + counts.ask + counts.deny;
+  if (!ruleLists.length && !rows.length && !config.env && !config.hooks && !perms.defaultMode) return { error: "No Claude Code settings found. Expected permissions › allow / ask / deny, env, hooks or allowedTools." };
+  if (counts.allow && !envDeny) row("permissions.deny", "(no rule for .env or secrets)", [{ sev: "low", rule: "deny", text: "Nothing stops Claude from reading .env files. Add deny rules such as Read(./.env), Read(./.env.*) and Read(./secrets/**)." }], 0);
+  // A copy to share or to keep: secret-bearing rules removed, other secrets replaced.
+  // Long values are replaced wherever they appear; short ones only in their context.
+  const sorted = [...found].sort((a, b) => b.ctx.length - a.ctx.length);
+  const longOnes = [...secretValues].filter((x) => x.length >= 12).sort((a, b) => b.length - a.length);
+  const scrub = (v) => { if (typeof v === "string") { let o = v; for (const x of sorted) if (o.includes(x.ctx)) o = swap(o, x, "REDACTED"); for (const x of longOnes) o = o.split(x).join("REDACTED"); return o; } if (Array.isArray(v)) return v.map(scrub); if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)])); return v; };
+  const copy = JSON.parse(JSON.stringify(config));
+  const prune = (arr) => (Array.isArray(arr) ? arr.filter((r) => !dropRules.has(r)) : arr);
+  if (copy.permissions) for (const k of ["allow", "ask"]) if (copy.permissions[k]) copy.permissions[k] = prune(copy.permissions[k]);
+  if (copy.allowedTools) copy.allowedTools = prune(copy.allowedTools);
+  if (copy.env && typeof copy.env === "object") for (const k of dropEnv) delete copy.env[k];
+  if (copy.projects && typeof copy.projects === "object") for (const v of Object.values(copy.projects)) if (v && v.allowedTools) v.allowedTools = prune(v.allowedTools);
+  const safe = JSON.stringify(scrub(copy), null, 2) + "\n";
+  const order = { high: 0, medium: 1, low: 2, info: 3 };
+  rows.forEach((r) => r.findings.sort((a, b) => order[a.sev] - order[b.sev]));
+  rows.sort((a, b) => order[a.findings[0].sev] - order[b.findings[0].sev] || a.line - b.line);
+  return { rows, counts, total, secrets: secretValues.size, removed: dropRules.size, safe };
+}
+
+const PERMS_SAMPLE = (() => {
+  // Made-up secrets, assembled here so the source file itself holds no token-shaped string.
+  const gh = "gh" + "p_" + "Ex4mpleOnlyNotARealToken0000000000ab";
+  const pg = "s3cr" + "et-Example-42";
+  const bearer = "n8n" + "_api_" + "9f3cExampleOnly0000e21a";
+  return JSON.stringify({
+    permissions: {
+      allow: [
+        "Bash(npm run test:*)",
+        "Bash(git status)",
+        `Bash(curl -H "X-N8N-API-KEY: ${bearer}" https://n8n.example.internal/api/v1/workflows)`,
+        `Bash(PGPASSWORD=${pg} psql -h db.example.internal -U app -c "select count(*) from users")`,
+        "Bash(python3:*)",
+        "Bash(curl:*)",
+        "Read(~/.ssh/**)",
+        "WebFetch",
+        "Edit",
+      ],
+      ask: ["Bash(git push:*)"],
+      deny: [],
+      defaultMode: "acceptEdits",
+    },
+    env: { GITHUB_TOKEN: gh, NODE_ENV: "development" },
+    enableAllProjectMcpServers: true,
+  }, null, 2);
+})();
+
+const agentperms = {
+  id: "agentperms",
+  name: "Claude Code permissions checker",
+  desc: "Find secrets saved by “don't ask again” and risky allow rules in Claude Code settings.",
+  category: "Privacy",
+  icon: "cc",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Settings file",
+        tools: `<button type="button" class="button small quiet" id="agentperms-sample">Try a sample</button>${clearButton("agentperms-input")}`,
+        body: `<label class="sr-only" for="agentperms-input">Claude Code settings JSON</label><textarea id="agentperms-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="Paste .claude/settings.local.json, .claude/settings.json or ~/.claude/settings.json. Comments are fine."></textarea><div class="field"><label for="agentperms-file">Or open a settings file</label><input id="agentperms-file" type="file" accept=".json,.jsonc,application/json,text/plain"><span class="hint">The file is read on this device. It is never uploaded, and secret values are never shown in full.</span></div>`,
+        foot: `<p id="agentperms-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Rules and risks",
+        tools: `${copyButton("agentperms-safe", "Copy safe copy")}<button type="button" class="button small" id="agentperms-download" disabled>Download safe copy</button>`,
+        body: `<div class="table-scroll"><table class="data-table perm-table"><caption class="sr-only">Permission rules and settings with findings</caption><thead><tr><th scope="col">Where</th><th scope="col">Rule or setting</th><th scope="col">Findings</th></tr></thead><tbody id="agentperms-table"><tr><td colspan="3">Paste a settings file to check it.</td></tr></tbody></table></div><div class="field"><label for="agentperms-safe">Safe copy</label><textarea id="agentperms-safe" class="mono code" readonly spellcheck="false"></textarea><span class="hint">Rules that hold a secret are taken out, so Claude Code asks again next time. Other secret values become REDACTED. Comments are not kept.</span></div><p class="hint">Removing a rule does not make a leaked key safe. If the file was ever committed, shared or synced, rotate the key first. Keep .claude/settings.local.json in .gitignore and .dockerignore.</p>`,
+      }),
+    );
+    const input = $(root, "#agentperms-input");
+    const summary = $(root, "#agentperms-summary");
+    const out = $(root, "#agentperms-safe");
+    const dl = $(root, "#agentperms-download");
+    const body = $(root, "#agentperms-table");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let name = "settings.local";
+    function run() {
+      const text = input.value;
+      out.value = "";
+      dl.disabled = true;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; body.innerHTML = `<tr><td colspan="3">Paste a settings file to check it.</td></tr>`; return; }
+      let r;
+      try { r = checkPerms(text); } catch (err) { r = { error: "This file could not be checked. Check that it is a Claude Code settings file." }; }
+      if (r.error) { summary.dataset.state = "error"; summary.textContent = r.error; body.innerHTML = `<tr><td colspan="3">${esc(r.error)}</td></tr>`; return; }
+      body.innerHTML = r.rows.length
+        ? r.rows.map((x) => `<tr data-rule="${esc(x.findings[0].rule)}"><th scope="row">${x.line ? `<button type="button" class="button small quiet gha-line" data-line="${x.line}" aria-label="Go to line ${x.line}">${x.line}</button> ` : ""}<span class="hint">${esc(x.where)}</span></th><td><span class="mono perm-rule">${esc(x.shown)}</span></td><td><ul class="mcp-findings">${x.findings.map((f) => `<li><span class="hc-sev" data-sev="${f.sev}">${f.sev === "info" ? "Info" : SEV_LABEL[f.sev]}</span> ${esc(f.text)}</li>`).join("")}</ul></td></tr>`).join("")
+        : `<tr><td colspan="3"><span class="hc-sev" data-sev="ok">No problems found</span> in ${r.total} rule${r.total === 1 ? "" : "s"}.</td></tr>`;
+      out.value = r.safe;
+      dl.disabled = false;
+      const all = r.rows.flatMap((x) => x.findings);
+      const n = (s) => all.filter((f) => f.sev === s).length;
+      summary.dataset.state = n("high") ? "error" : "ok";
+      summary.textContent = `${r.counts.allow} allow, ${r.counts.ask} ask, ${r.counts.deny} deny rule${r.total === 1 ? "" : "s"}: ${n("high")} high, ${n("medium")} medium, ${n("low")} low${r.secrets ? `, ${r.secrets} plain-text secret${r.secrets === 1 ? "" : "s"}${r.removed ? ` (${r.removed} rule${r.removed === 1 ? "" : "s"} left out of the safe copy)` : ""}` : ""}.`;
+    }
+    on(body, "click", (e) => {
+      const b = e.target.closest("[data-line]");
+      if (!b) return;
+      const line = Number(b.dataset.line);
+      const rows = input.value.split("\n");
+      const start = rows.slice(0, line - 1).reduce((n, x) => n + x.length + 1, 0);
+      input.focus();
+      input.setSelectionRange(start, start + (rows[line - 1] || "").length);
+      const lh = parseFloat(getComputedStyle(input).lineHeight) || 20;
+      input.scrollTop = Math.max(0, (line - 3) * lh);
+    });
+    let timer = 0;
+    on(input, "input", () => { clearTimeout(timer); timer = setTimeout(run, 150); });
+    on($(root, "#agentperms-sample"), "click", () => { name = "settings.local"; input.value = PERMS_SAMPLE; run(); });
+    on($(root, "#agentperms-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (file.size > 5 * 1048576) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a settings file under 5 MB.`; return; }
+      try { name = file.name.replace(/\.(jsonc?|txt)$/i, "") || "settings"; input.value = await file.text(); run(); } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+      e.target.value = "";
+    });
+    on(dl, "click", () => { if (out.value) download(out.value, `${name}.safe.json`, "application/json"); });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+// ── DMARC report viewer ────────────────────────────────────────────────────
+// Opens DMARC aggregate (rua) reports as mail providers send them: .xml,
+// .xml.gz / .gz or .zip. Decompression uses the browser's DecompressionStream
+// and the XML is read with DOMParser. Both the RFC 7489 layout and the newer
+// RFC 9990 (DMARCbis) layout are read. Nothing is uploaded or looked up.
+
+const MAX_DMARC = 20 * 1048576; // real reports are well under 1 MB
+const MAX_ENTRIES = 50;
+
+async function inflate(bytes, format, budget = { left: MAX_DMARC }) {
+  if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot unpack compressed files. Unpack the report first and open the .xml.");
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    budget.left -= value.length;
+    if (budget.left < 0) { await reader.cancel(); throw new Error("The unpacked reports are larger than 20 MB in total."); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+// Read the entries of a ZIP file (stored or deflate). Returns [{ name, bytes }].
+export async function unzip(bytes, budget = { left: MAX_DMARC }) {
+  try { return await readZip(bytes, budget); } catch (err) { if (err instanceof RangeError) throw new Error("This ZIP file is damaged or incomplete."); throw err; }
+}
+async function readZip(bytes, budget) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("This ZIP file is damaged or incomplete.");
+  const count = dv.getUint16(eocd + 10, true);
+  if (count > MAX_ENTRIES) throw new Error(`This ZIP has ${count} files; the limit is ${MAX_ENTRIES}.`);
+  let p = dv.getUint32(eocd + 16, true);
+  if (p === 0xffffffff) throw new Error("ZIP64 archives are not supported.");
+  const files = [];
+  for (let n = 0; n < count && p + 46 <= bytes.length; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("This ZIP file is damaged.");
+    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith("/") || /(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name)) continue;
+    if (flags & 1) throw new Error("This ZIP file is password-protected.");
+    if (csize === 0xffffffff || usize > MAX_DMARC) throw new Error("A file in this ZIP is too large.");
+    if (local + 30 > bytes.length || dv.getUint32(local, true) !== 0x04034b50) throw new Error("This ZIP file is damaged.");
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+    if (start + csize > bytes.length) throw new Error("This ZIP file is damaged or incomplete.");
+    const data = bytes.subarray(start, start + csize);
+    if (method === 0) files.push({ name, bytes: data });
+    else if (method === 8) files.push({ name, bytes: await inflate(data, "deflate-raw", budget) });
+    else throw new Error(`This ZIP uses a compression method (${method}) that browsers cannot unpack.`);
+  }
+  return files;
+}
+
+const decodeXml = (b) => {
+  const enc = b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "utf-8";
+  return new TextDecoder(enc).decode(b).replace(/^\uFEFF/, "");
+};
+const isGzip = (b) => b[0] === 0x1f && b[1] === 0x8b;
+const isZip = (b) => b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+
+// Turn one opened file into XML texts: [{ name, text }] plus [{ name, error }]
+// for entries that could not be read. A ZIP inside a ZIP is not opened.
+export async function unpackReport(bytes, name = "report", budget = { left: MAX_DMARC }, depth = 0) {
+  let b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (isGzip(b)) { b = await inflate(b, "gzip", budget); name = name.replace(/\.gz$/i, ""); if (isGzip(b)) throw new Error("it is compressed twice"); }
+  if (isZip(b)) {
+    if (depth > 0) return [{ name, error: "a ZIP inside a ZIP is not opened" }];
+    const out = [];
+    for (const f of await unzip(b, budget)) {
+      if (!(/\.xml(\.gz)?$/i.test(f.name) || /^\s*</.test(new TextDecoder().decode(f.bytes.subarray(0, 64))) || isGzip(f.bytes))) continue;
+      try { out.push(...await unpackReport(f.bytes, f.name, budget, depth + 1)); } catch (err) { out.push({ name: f.name, error: String(err.message || err) }); }
+    }
+    if (!out.length) throw new Error("This ZIP has no XML report in it.");
+    return out;
+  }
+  return [{ name, text: decodeXml(b) }];
+}
+
+const kid = (el, name) => (el ? [...el.children].find((c) => c.localName === name) : undefined);
+const kids = (el, name) => (el ? [...el.children].filter((c) => c.localName === name) : []);
+const xval = (el, ...path) => { let e = el; for (const p of path) e = kid(e, p); return e ? e.textContent.trim() : ""; };
+
+// Parse one aggregate report.
+export function parseDmarc(text) {
+  if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error("This XML declares a DOCTYPE or entities. A real DMARC report never does, so it was not read.");
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  const err = doc.getElementsByTagName("parsererror")[0];
+  if (err) throw new Error("This is not valid XML. Open the report file as it came, or paste the whole XML.");
+  const root = doc.documentElement;
+  if (root.localName !== "feedback") throw new Error("This XML is not a DMARC aggregate report (expected a <feedback> element).");
+  const meta = kid(root, "report_metadata");
+  const pol = kid(root, "policy_published");
+  const num = (s) => { const n = s === "" ? NaN : Number(s); return Number.isFinite(n) && Math.abs(n) < 1e11 ? n : null; };
+  const report = {
+    org: xval(meta, "org_name"), email: xval(meta, "email"), id: xval(meta, "report_id"),
+    begin: num(xval(meta, "date_range", "begin")), end: num(xval(meta, "date_range", "end")),
+    errors: kids(meta, "error").map((e) => e.textContent.trim()).filter(Boolean),
+    version: xval(root, "version"),
+    policy: { domain: xval(pol, "domain"), p: xval(pol, "p"), sp: xval(pol, "sp"), np: xval(pol, "np"), pct: xval(pol, "pct"), adkim: xval(pol, "adkim") || "r", aspf: xval(pol, "aspf") || "r", testing: xval(pol, "testing"), fo: xval(pol, "fo") },
+    records: [],
+  };
+  for (const rec of kids(root, "record")) {
+    const row = kid(rec, "row");
+    const pe = kid(row, "policy_evaluated");
+    const ids = kid(rec, "identifiers");
+    const ar = kid(rec, "auth_results");
+    const dkim = kids(ar, "dkim").map((d) => ({ domain: xval(d, "domain"), selector: xval(d, "selector"), result: xval(d, "result").toLowerCase() }));
+    const spf = kids(ar, "spf").map((s) => ({ domain: xval(s, "domain"), scope: xval(s, "scope"), result: xval(s, "result").toLowerCase() }));
+    const reasons = kids(pe, "reason").map((r) => ({ type: xval(r, "type"), comment: xval(r, "comment") }));
+    report.records.push({
+      ip: xval(row, "source_ip"), count: Number(xval(row, "count")) || 0,
+      disposition: xval(pe, "disposition").toLowerCase() || "none", dkim: xval(pe, "dkim").toLowerCase(), spf: xval(pe, "spf").toLowerCase(), reasons,
+      headerFrom: xval(ids, "header_from").toLowerCase(), envelopeFrom: xval(ids, "envelope_from").toLowerCase(), envelopeTo: xval(ids, "envelope_to").toLowerCase(),
+      authDkim: dkim, authSpf: spf,
+    });
+  }
+  return report;
+}
+
+// Is domain d aligned with the From domain? Relaxed alignment compares the
+// last two labels (a close stand-in for the organisational domain).
+const orgOf = (d) => d.split(".").slice(-2).join(".");
+export const aligned = (d, from, mode) => !!d && !!from && (d === from || (mode !== "s" && orgOf(d) === orgOf(from)));
+
+// Fill in DKIM / SPF alignment from auth_results when the reporter left it out.
+export function evaluate(r, policy = {}) {
+  const out = { ...r, guessed: false };
+  if (!r.dkim) { out.dkim = r.authDkim.some((d) => d.result === "pass" && aligned(d.domain.toLowerCase(), r.headerFrom, policy.adkim)) ? "pass" : "fail"; out.guessed = true; }
+  if (!r.spf) { out.spf = r.authSpf.some((s) => s.result === "pass" && aligned(s.domain.toLowerCase(), r.headerFrom, policy.aspf)) ? "pass" : "fail"; out.guessed = true; }
+  return out;
+}
+
+// Plain-language verdict for one record.
+export function verdict(r) {
+  if (r.dkim === "pass" || r.spf === "pass") return { kind: "pass", label: "Pass", note: r.dkim === "pass" ? (r.spf === "pass" ? "SPF and DKIM pass and align." : "DKIM passes and aligns" + (r.authSpf.some((s) => s.result === "pass") ? "." : "; SPF fails, which is normal for forwarded mail.")) : "SPF passes and aligns; no aligned DKIM signature. Sign this mail with DKIM so it survives forwarding." };
+  const reason = r.reasons.find((x) => /forwarded|mailing_list|trusted_forwarder|local_policy|sampled_out|policy_test_mode/i.test(x.type));
+  const rawPass = r.authDkim.some((d) => d.result === "pass") || r.authSpf.some((s) => s.result === "pass");
+  if (rawPass) {
+    const who = [...new Set([...r.authDkim.filter((d) => d.result === "pass").map((d) => d.domain.toLowerCase()), ...r.authSpf.filter((s) => s.result === "pass").map((s) => s.domain.toLowerCase())].filter(Boolean))];
+    const other = who.filter((d) => d !== r.headerFrom);
+    return { kind: "unaligned", label: "Not aligned", note: `${other.length ? `Authenticated, but for ${other.join(", ")}, not ${r.headerFrom || "your domain"}.` : "A check passed, but the receiver did not count it as aligned."} Usually a mail service you use (set up DKIM with your domain there), a forwarder or a mailing list.${reason ? ` Receiver note: ${reason.type.replace(/_/g, " ")}.` : ""}` };
+  }
+  return { kind: "fail", label: "Fails", note: `Neither SPF nor DKIM passes. If you do not know this sender, it is likely spoofing your domain; if it is yours, add it to SPF and turn on DKIM.${reason ? ` Receiver note: ${reason.type.replace(/_/g, " ")}.` : ""}` };
+}
+
+export function summarizeDmarc(allReports) {
+  const ids = new Set();
+  let dupes = 0;
+  const reports = allReports.filter((r) => { const k = r.id ? `${r.org}|${r.id}` : ""; if (k && ids.has(k)) { dupes++; return false; } if (k) ids.add(k); return true; });
+  const groups = new Map();
+  let total = 0;
+  const by = { pass: 0, unaligned: 0, fail: 0 };
+  const domains = new Set();
+  const orgs = new Set();
+  let begin = Infinity, end = -Infinity;
+  for (const rep of reports) {
+    if (rep.policy.domain) domains.add(rep.policy.domain.toLowerCase());
+    if (rep.org) orgs.add(rep.org);
+    if (Number.isFinite(rep.begin)) begin = Math.min(begin, rep.begin);
+    if (Number.isFinite(rep.end)) end = Math.max(end, rep.end);
+    for (const raw of rep.records) {
+      const r = evaluate(raw, rep.policy);
+      const v = verdict(r);
+      total += r.count;
+      by[v.kind] += r.count;
+      const key = JSON.stringify([r.ip, r.headerFrom, r.envelopeFrom, r.dkim, r.spf, r.guessed, r.disposition, r.reasons.map((x) => x.type), r.authDkim.map((d) => [d.domain, d.selector, d.result]), r.authSpf.map((s) => [s.domain, s.result])]);
+      const g = groups.get(key);
+      if (g) { g.count += r.count; g.orgs.add(rep.org); } else groups.set(key, { ...r, verdict: v, orgs: new Set([rep.org]) });
+    }
+  }
+  const rows = [...groups.values()].sort((a, b) => b.count - a.count || a.ip.localeCompare(b.ip));
+  const newest = [...reports].sort((a, b) => (b.begin ?? 0) - (a.begin ?? 0))[0];
+  const policy = newest?.policy || {};
+  const policies = new Set(reports.map((r) => `${r.policy.domain}|${r.policy.p}|${r.policy.sp}|${r.policy.adkim}|${r.policy.aspf}`));
+  return { reports: reports.length, dupes, mixed: policies.size > 1, rows, total, by, domains: [...domains], orgs: [...orgs], begin: Number.isFinite(begin) ? begin : null, end: Number.isFinite(end) ? end : null, policy };
+}
+
+export function dmarcAdvice(s) {
+  const p = (s.policy.p || "").toLowerCase();
+  const out = [];
+  if (s.mixed) out.push(`These reports cover ${s.domains.length > 1 ? `${s.domains.length} domains` : "different published policies"}. The policy shown is from the newest report (${s.policy.domain || "?"}).`);
+  if (s.dupes) out.push(`${s.dupes} duplicate report${s.dupes === 1 ? " was" : "s were"} skipped (same reporter and report ID).`);
+  if (p === "none") out.push(s.by.fail + s.by.unaligned === 0 ? "Policy p=none only monitors, and every message passed. You can move to p=quarantine, then p=reject." : "Policy p=none only monitors: failing mail is still delivered. Fix your own senders below, then move to p=quarantine and later p=reject.");
+  else if (p === "quarantine") out.push("Policy p=quarantine: failing mail goes to spam. When your own senders all pass, move to p=reject.");
+  else if (p === "reject") out.push("Policy p=reject: receivers refuse mail that fails DMARC.");
+  if (s.policy.pct && s.policy.pct !== "100") out.push(`pct=${s.policy.pct}: the policy applies to only part of the failing mail.`);
+  if (s.policy.testing === "y") out.push("testing=y: receivers are asked not to apply the policy yet.");
+  if (s.by.unaligned) out.push(`${s.by.unaligned} message${s.by.unaligned === 1 ? " was" : "s were"} authenticated for another domain. Set up DKIM with your own domain in that mail service.`);
+  if (s.by.fail) out.push(`${s.by.fail} message${s.by.fail === 1 ? "" : "s"} failed both SPF and DKIM. Check whether you know those IPs.`);
+  return out;
+}
+
+const utcDay = (t) => { const d = new Date((t ?? NaN) * 1000); return isNaN(d) ? "?" : d.toISOString().slice(0, 10); };
+const csvCell = (v) => { const s = String(v ?? ""); return /^[=+\-@\t\r]/.test(s) ? `"'${s.replace(/"/g, '""')}"` : /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+export function dmarcCsv(rows) {
+  const head = ["source_ip", "count", "verdict", "disposition", "dkim_aligned", "spf_aligned", "header_from", "envelope_from", "dkim_auth", "spf_auth", "reporters"];
+  const lines = rows.map((r) => [r.ip, r.count, r.verdict.label, r.disposition, r.dkim, r.spf, r.headerFrom, r.envelopeFrom, r.authDkim.map((d) => `${d.domain}${d.selector ? ` (${d.selector})` : ""}: ${d.result}`).join("; "), r.authSpf.map((s) => `${s.domain}: ${s.result}`).join("; "), [...r.orgs].join("; ")].map(csvCell).join(","));
+  return [head.join(","), ...lines].join("\n") + "\n";
+}
+
+const DMARC_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
+<feedback>
+  <report_metadata>
+    <org_name>mail.example.net</org_name>
+    <email>noreply-dmarc@mail.example.net</email>
+    <report_id>1796688000.sample</report_id>
+    <date_range><begin>1796688000</begin><end>1796774399</end></date_range>
+  </report_metadata>
+  <policy_published><domain>example.com</domain><adkim>r</adkim><aspf>r</aspf><p>none</p><sp>none</sp><pct>100</pct></policy_published>
+  <record>
+    <row><source_ip>203.0.113.10</source_ip><count>1204</count><policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>pass</spf></policy_evaluated></row>
+    <identifiers><header_from>example.com</header_from><envelope_from>example.com</envelope_from></identifiers>
+    <auth_results><dkim><domain>example.com</domain><selector>s1</selector><result>pass</result></dkim><spf><domain>example.com</domain><result>pass</result></spf></auth_results>
+  </record>
+  <record>
+    <row><source_ip>198.51.100.25</source_ip><count>340</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row>
+    <identifiers><header_from>example.com</header_from><envelope_from>bounce.newsletters.example.org</envelope_from></identifiers>
+    <auth_results><dkim><domain>newsletters.example.org</domain><selector>nl</selector><result>pass</result></dkim><spf><domain>bounce.newsletters.example.org</domain><result>pass</result></spf></auth_results>
+  </record>
+  <record>
+    <row><source_ip>203.0.113.77</source_ip><count>45</count><policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>fail</spf><reason><type>forwarded</type></reason></policy_evaluated></row>
+    <identifiers><header_from>example.com</header_from><envelope_from>example.com</envelope_from></identifiers>
+    <auth_results><dkim><domain>example.com</domain><selector>s1</selector><result>pass</result></dkim><spf><domain>example.com</domain><result>fail</result></spf></auth_results>
+  </record>
+  <record>
+    <row><source_ip>192.0.2.199</source_ip><count>12</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row>
+    <identifiers><header_from>example.com</header_from><envelope_from>example.com</envelope_from></identifiers>
+    <auth_results><spf><domain>example.com</domain><result>softfail</result></spf></auth_results>
+  </record>
+</feedback>
+`;
+
+const dmarc = {
+  id: "dmarc",
+  name: "DMARC report viewer",
+  desc: "Open a DMARC aggregate report (.xml, .gz or .zip) and see who sends mail as your domain.",
+  category: "Developer",
+  icon: "@✓",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "DMARC report",
+        tools: `<button type="button" class="button small quiet" id="dmarc-sample">Try a sample</button>${clearButton("dmarc-input")}`,
+        body: `<div class="field"><label for="dmarc-file">Open report files</label><input id="dmarc-file" type="file" multiple accept=".xml,.gz,.zip,application/xml,text/xml,application/gzip,application/zip"><span class="hint">.xml, .xml.gz, .gz or .zip, as attached to the report email. You can choose several. Files are read on this device and never uploaded.</span></div><label for="dmarc-input">Or paste the report XML</label><textarea id="dmarc-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="&lt;feedback&gt; … &lt;/feedback&gt;"></textarea>`,
+        foot: `<p id="dmarc-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Who sends as your domain",
+        tools: `<button type="button" class="button small" id="dmarc-csv" disabled>Download CSV</button>`,
+        body: `<div id="dmarc-overview" class="dmarc-overview" hidden></div><div class="table-scroll"><table class="data-table dmarc-table"><caption class="sr-only">Sending sources from the report</caption><thead><tr><th scope="col">Source</th><th scope="col">DKIM</th><th scope="col">SPF</th><th scope="col">Result</th></tr></thead><tbody id="dmarc-table"><tr><td colspan="4">Open or paste a report to read it.</td></tr></tbody></table></div><p class="hint">DKIM and SPF show the aligned result DMARC used, with the raw check under it. IP addresses are not looked up: nothing leaves this page.</p>`,
+      }),
+    );
+    const input = $(root, "#dmarc-input");
+    const summary = $(root, "#dmarc-summary");
+    const body = $(root, "#dmarc-table");
+    const overview = $(root, "#dmarc-overview");
+    const csv = $(root, "#dmarc-csv");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let last = null;
+    const empty = (msg = "Open or paste a report to read it.") => { body.innerHTML = `<tr><td colspan="4">${esc(msg)}</td></tr>`; overview.hidden = true; overview.innerHTML = ""; csv.disabled = true; last = null; };
+    const fail = (msg) => { summary.dataset.state = "error"; summary.textContent = msg; empty(msg); };
+    const auth = (ok, raw, guessed) => `<span class="hc-sev" data-sev="${ok === "pass" ? "ok" : "high"}">${ok === "pass" ? "Aligned" : "Fail"}</span>${guessed ? ` <span class="hint">(worked out here)</span>` : ""}${raw.length ? `<br><span class="hint mono">${raw.map((x) => esc(`${x.domain || "?"}${x.selector ? ` (${x.selector})` : ""}: ${x.result || "?"}`)).join("<br>")}</span>` : `<br><span class="hint">no result</span>`}`;
+    function show(reports, skipped = []) {
+      const s = summarizeDmarc(reports);
+      last = s;
+      const pct = (n) => (s.total ? Math.round((n / s.total) * 1000) / 10 : 0);
+      const seg = (k, n, label) => (n ? `<span class="dmarc-seg" data-kind="${k}" style="inline-size:${(n / s.total) * 100}%"></span>` : "");
+      overview.hidden = false;
+      overview.innerHTML = `<dl class="dmarc-facts"><div><dt>Domain</dt><dd class="mono">${esc(s.domains.join(", ") || "?")}</dd></div><div><dt>Policy</dt><dd class="mono">p=${esc(s.policy.p || "?")}${s.policy.sp ? ` sp=${esc(s.policy.sp)}` : ""}${s.policy.np ? ` np=${esc(s.policy.np)}` : ""} adkim=${esc(s.policy.adkim)} aspf=${esc(s.policy.aspf)}</dd></div><div><dt>Reported by</dt><dd>${esc(s.orgs.join(", ") || "?")}</dd></div><div><dt>Period (UTC)</dt><dd>${utcDay(s.begin)} to ${utcDay(s.end)}</dd></div></dl><div class="dmarc-bar" role="img" aria-label="${pct(s.by.pass)}% passed, ${pct(s.by.unaligned)}% not aligned, ${pct(s.by.fail)}% failed">${seg("pass", s.by.pass)}${seg("unaligned", s.by.unaligned)}${seg("fail", s.by.fail)}</div><ul class="dmarc-legend"><li><span class="dmarc-key" data-kind="pass"></span>Pass ${s.by.pass} (${pct(s.by.pass)}%)</li><li><span class="dmarc-key" data-kind="unaligned"></span>Not aligned ${s.by.unaligned} (${pct(s.by.unaligned)}%)</li><li><span class="dmarc-key" data-kind="fail"></span>Fails ${s.by.fail} (${pct(s.by.fail)}%)</li></ul><ul class="crawl-notes">${dmarcAdvice(s).map((x) => `<li>${esc(x)}</li>`).join("")}${skipped.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+      const shown = s.rows.slice(0, 500);
+      body.innerHTML = shown.length
+        ? shown.map((r) => `<tr data-kind="${r.verdict.kind}"><th scope="row"><span class="mono dmarc-ip">${esc(r.ip)}</span><br><span class="dmarc-count">${r.count.toLocaleString("en")} message${r.count === 1 ? "" : "s"}</span> <span class="hint">· ${esc(r.disposition)}</span>${r.headerFrom ? `<br><span class="hint">From: ${esc(r.headerFrom)}</span>` : ""}${r.envelopeFrom && r.envelopeFrom !== r.headerFrom ? `<br><span class="hint">Envelope: ${esc(r.envelopeFrom)}</span>` : ""}</th><td>${auth(r.dkim, r.authDkim, r.guessed)}</td><td>${auth(r.spf, r.authSpf, r.guessed)}</td><td><span class="hc-sev" data-sev="${r.verdict.kind === "pass" ? "ok" : r.verdict.kind === "fail" ? "high" : "medium"}">${r.verdict.label}</span> <span class="dmarc-note">${esc(r.verdict.note)}</span></td></tr>`).join("") + (s.rows.length > shown.length ? `<tr><td colspan="4">${s.rows.length - shown.length} more sources are in the CSV.</td></tr>` : "")
+        : `<tr><td colspan="4">This report has no records.</td></tr>`;
+      csv.disabled = !s.rows.length;
+      const n = s.reports;
+      summary.dataset.state = s.by.fail ? "error" : "ok";
+      summary.textContent = `${n} report${n === 1 ? "" : "s"}, ${s.rows.length} source${s.rows.length === 1 ? "" : "s"}, ${s.total.toLocaleString("en")} message${s.total === 1 ? "" : "s"}: ${pct(s.by.pass)}% passed DMARC, ${s.by.unaligned} not aligned, ${s.by.fail} failed.`;
+    }
+    const PH = input.placeholder;
+    let gen = 0;
+    function runText() {
+      gen++;
+      input.placeholder = PH;
+      const text = input.value;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; empty(); return; }
+      if (text.length > MAX_DMARC) { fail("That is more than 20 MB of text. Open the report file instead."); return; }
+      try { show([parseDmarc(text)]); } catch (err) { fail(err.message || "This report could not be read."); }
+    }
+    let timer = 0;
+    on(input, "input", () => { clearTimeout(timer); timer = setTimeout(runText, 200); });
+    on($(root, "#dmarc-sample"), "click", () => { input.value = DMARC_SAMPLE; runText(); });
+    on($(root, "#dmarc-file"), "change", async (e) => {
+      const files = [...e.target.files];
+      e.target.value = "";
+      if (!files.length) return;
+      const my = ++gen;
+      const reports = [];
+      const skipped = [];
+      const budget = { left: MAX_DMARC };
+      summary.removeAttribute("data-state");
+      summary.textContent = `Reading ${files.length} file${files.length === 1 ? "" : "s"}…`;
+      for (const file of files) {
+        try {
+          if (file.size > MAX_DMARC) throw new Error(`it is ${fmt(file.size)}; the limit is 20 MB`);
+          for (const x of await unpackReport(new Uint8Array(await file.arrayBuffer()), file.name, budget)) {
+            try { if (x.error) throw new Error(x.error); reports.push(parseDmarc(x.text)); } catch (err) { skipped.push(`${x.name === file.name ? file.name : `${file.name} › ${x.name}`} was not read: ${String(err.message || err).replace(/\.$/, "")}.`); }
+          }
+        } catch (err) { skipped.push(`${file.name} was not read: ${String(err.message || err).replace(/\.$/, "")}.`); }
+      }
+      if (my !== gen) return;
+      if (!reports.length) { fail(skipped.join(" ") || "No report found."); return; }
+      input.value = "";
+      input.placeholder = `Showing ${files.length} opened file${files.length === 1 ? "" : "s"}. Paste XML here to read other text instead.`;
+      try { show(reports, skipped); } catch (err) { fail("These reports could not be shown."); }
+    });
+    on(csv, "click", () => { if (last) download(dmarcCsv(last.rows), `dmarc-${(last.domains[0] || "report").replace(/[^\w.-]/g, "_")}.csv`, "text/csv"); });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck, agentperms, dmarc];

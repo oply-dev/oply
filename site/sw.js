@@ -4,7 +4,7 @@
 // picked up on the next online visit and nothing ever goes stale. The cache is
 // only the fallback. The heavy engines under vendor/ (PDF, OCR) never change,
 // so they are served from the cache once a tool has used them.
-const SHELL = "oply-shell-v3";
+const SHELL = "oply-shell-v4";
 const VENDOR = "oply-vendor-v1";
 const FILES = [
   "./",
