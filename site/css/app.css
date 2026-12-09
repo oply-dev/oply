@@ -967,3 +967,22 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dmarc-table td { overflow-wrap: anywhere; }
 .dmarc-count { font-variant-numeric: tabular-nums; font-weight: 400; }
 .dmarc-note { display: block; margin-block-start: 4px; font-size: var(--t-xs); color: var(--ink-2); }
+
+/* ── Key & certificate checker and post-quantum key exchange checker (js/more.js) ── */
+.key-table th[scope="row"], .pq-table th[scope="row"] { inline-size: auto; color: var(--ink); font-weight: 400; overflow-wrap: anywhere; }
+.key-table td, .key-table th[scope="row"], .pq-table td { overflow-wrap: anywhere; }
+.key-label, .key-extra { font-weight: 400; }
+.key-fp { font-size: var(--t-xs); color: var(--ink-2); }
+.key-alg { font-weight: 600; }
+.key-advice { display: grid; gap: var(--s-3); margin-block: var(--s-3); }
+.key-advice:empty { display: none; }
+.key-advice-title { margin: 0; font-size: var(--t-md, 1rem); }
+.key-tip h4 { margin: 0 0 var(--s-1, 4px); font-size: var(--t-sm); }
+.key-tip p { margin: var(--s-1, 4px) 0 0; }
+.key-cmd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-xs); }
+.pq-table th[scope="col"]:nth-child(2) { inline-size: 38%; }
+.pq-what { font-size: var(--t-xs); overflow-wrap: anywhere; }
+.key-table th[scope="col"]:first-child, .pq-table th[scope="col"]:first-child { inline-size: 4rem; }
+.key-table th[scope="col"]:nth-child(2) { inline-size: 26%; }
+.key-table th[scope="col"]:nth-child(3) { inline-size: 30%; }
+.key-kind { font-weight: 600; }

@@ -1,7 +1,8 @@
 // Newer tools: the hidden character scanner, the image redactor, the AI
 // crawler robots.txt checker, the MCP config checker, the HAR file sanitizer
-// the GitHub Actions workflow checker, the Claude Code permissions checker
-// and the DMARC report viewer.
+// the GitHub Actions workflow checker, the Claude Code permissions checker,
+// the DMARC report viewer, the key & certificate checker and the post-quantum
+// key exchange checker.
 // All of them run on this device only. Nothing is uploaded or stored.
 import { $, esc, io, pane, copyButton, clearButton, download, fmt, toast } from "./common.js";
 
@@ -2493,4 +2494,1211 @@ const dmarc = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck, agentperms, dmarc];
+
+// ── Key & certificate checker ──────────────────────────────────────────────
+// Reads public keys and certificates and says which ones use a 256-bit
+// elliptic curve (P-256, Ed25519, Curve25519) or another algorithm that the
+// December 2026 guidance asks people to replace. Formats: OpenSSH public key
+// lines (.pub, authorized_keys, known_hosts, ssh-add -L), ssh-add -l and
+// gpg -k listings, PEM certificates, public keys, CSRs and private keys
+// (only the algorithm is read), OpenPGP key blocks and JWK / JWKS.
+// Everything is parsed here; nothing is uploaded or looked up.
+
+const KEY_LABEL = { high: "Replace", medium: "Weak stopgap", low: "Stopgap", ok: "Post-quantum", info: "Info" };
+const KEY_RANK = { high: 3, medium: 2, low: 1, ok: 0, info: -1 };
+const worst = (list) => list.reduce((a, b) => (KEY_RANK[b] > KEY_RANK[a] ? b : a), "info");
+
+// Curves by name: bits and whether the guidance counts them as 256-bit or smaller.
+const CURVES = {
+  "P-192": 192, "P-224": 224, "P-256": 256, "P-384": 384, "P-521": 521, secp256k1: 256,
+  brainpoolP256r1: 256, brainpoolP320r1: 320, brainpoolP384r1: 384, brainpoolP512r1: 512, SM2: 256,
+  Ed25519: 256, X25519: 256, Ed448: 448, X448: 448,
+};
+const OIDS = {
+  "1.2.840.113549.1.1.1": ["rsa"], "1.2.840.113549.1.1.10": ["rsa", "RSASSA-PSS"], "1.2.840.10040.4.1": ["dsa"],
+  "1.2.840.10045.2.1": ["ec"], "1.3.132.1.12": ["ec"], "1.2.156.10197.1.301": ["ec", "SM2"],
+  "1.3.101.110": ["ec", "X25519"], "1.3.101.111": ["ec", "X448"], "1.3.101.112": ["ec", "Ed25519"], "1.3.101.113": ["ec", "Ed448"],
+  "2.16.840.1.101.3.4.3.17": ["pq", "ML-DSA-44"], "2.16.840.1.101.3.4.3.18": ["pq", "ML-DSA-65"], "2.16.840.1.101.3.4.3.19": ["pq", "ML-DSA-87"],
+  "2.16.840.1.101.3.4.4.1": ["pq", "ML-KEM-512"], "2.16.840.1.101.3.4.4.2": ["pq", "ML-KEM-768"], "2.16.840.1.101.3.4.4.3": ["pq", "ML-KEM-1024"],
+};
+for (let i = 20; i <= 31; i++) OIDS[`2.16.840.1.101.3.4.3.${i}`] = ["pq", "SLH-DSA"];
+const CURVE_OIDS = {
+  "1.2.840.10045.3.1.1": "P-192", "1.3.132.0.33": "P-224", "1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384",
+  "1.3.132.0.35": "P-521", "1.3.132.0.10": "secp256k1", "1.3.36.3.3.2.8.1.1.7": "brainpoolP256r1",
+  "1.3.36.3.3.2.8.1.1.9": "brainpoolP320r1", "1.3.36.3.3.2.8.1.1.11": "brainpoolP384r1", "1.3.36.3.3.2.8.1.1.13": "brainpoolP512r1",
+  "1.2.156.10197.1.301": "SM2", "1.3.6.1.4.1.11591.15.1": "Ed25519", "1.3.6.1.4.1.3029.1.5.1": "X25519",
+  "1.3.101.110": "X25519", "1.3.101.111": "X448", "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448",
+};
+const SIG_OIDS = {
+  "1.2.840.113549.1.1.4": "MD5 with RSA", "1.2.840.113549.1.1.5": "SHA-1 with RSA", "1.2.840.113549.1.1.11": "SHA-256 with RSA",
+  "1.2.840.113549.1.1.12": "SHA-384 with RSA", "1.2.840.113549.1.1.13": "SHA-512 with RSA", "1.2.840.113549.1.1.10": "RSA-PSS",
+  "1.2.840.10045.4.1": "ECDSA with SHA-1", "1.2.840.10045.4.3.2": "ECDSA with SHA-256", "1.2.840.10045.4.3.3": "ECDSA with SHA-384",
+  "1.2.840.10045.4.3.4": "ECDSA with SHA-512", "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448", "1.2.840.10040.4.3": "DSA with SHA-1",
+  "2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65", "2.16.840.1.101.3.4.3.19": "ML-DSA-87",
+};
+
+// The verdict for one algorithm. family: rsa | dsa | ec | pq | hybrid; size: bits or curve name.
+export function keyVerdict(family, size, label = "RSA") {
+  if (family === "sym") return { sev: "info", text: "A shared secret key (HMAC or AES). This guidance does not affect it, but it is secret: do not publish it." };
+  if (family === "pq" || family === "hybrid") return { sev: "ok", text: family === "hybrid" ? "Post-quantum hybrid: safe while either part holds. Keep it." : "Post-quantum algorithm. Keep it." };
+  if (family === "dsa") return { sev: "high", text: "DSA is retired. Replace it now." };
+  if (family === "rsa") {
+    if (!size) return { sev: "low", text: `${label} of unknown size: 3072 bits or more is an accepted stopgap, not post-quantum.` };
+    if (size < 2048) return { sev: "high", text: `${label}-${size} is too short. Replace it now.` };
+    if (size < 3072) return { sev: "medium", text: `${label}-${size} is allowed only for legacy systems. Use 3072 bits or more, or move to ML-DSA.` };
+    return { sev: "low", text: `${label}-${size} is an accepted stopgap. It is not post-quantum, so plan a move to ML-DSA.` };
+  }
+  if (family === "ec") {
+    const bits = CURVES[size];
+    if (!bits) return { sev: "medium", text: `Unknown curve ${size}. Check it by hand.` };
+    if (bits <= 256) return { sev: "high", text: `${size} is a ${bits}-bit curve. The December 2026 guidance treats 256-bit and smaller curves as likely broken: replace it.` };
+    return { sev: "low", text: `${size} is an accepted stopgap. It is not post-quantum, so plan a move to ML-DSA.` };
+  }
+  return { sev: "medium", text: "Unknown algorithm. Check it by hand." };
+}
+
+// ── small binary helpers
+const KC_B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+export function b64bytes(s, url = false) {
+  let t = String(s).replace(/\s+/g, "");
+  if (url) t = t.replace(/-/g, "+").replace(/_/g, "/");
+  t = t.replace(/=+$/, "");
+  if (!t || !/^[A-Za-z0-9+/]+$/.test(t) || t.length % 4 === 1) return null;
+  t += "===".slice((t.length + 3) % 4);
+  try { return Uint8Array.from(atob(t), (c) => c.charCodeAt(0)); } catch (e) { return null; }
+}
+const bitLen = (b) => { let i = 0; while (i < b.length && b[i] === 0) i++; if (i === b.length) return 0; return (b.length - i - 1) * 8 + (32 - Math.clz32(b[i])); };
+const hexOf = (b, sep = "") => [...b].map((x) => x.toString(16).padStart(2, "0")).join(sep);
+const b64of = (b) => { let s = ""; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+async function digest(alg, bytes) { return new Uint8Array(await crypto.subtle.digest(alg, bytes)); }
+
+// SSH wire format: uint32 length + bytes.
+function sshReader(b) {
+  let o = 0;
+  const u32 = () => { if (o + 4 > b.length) throw new Error("short"); const v = ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3]; o += 4; return v; };
+  return {
+    str() { const n = u32(); if (n > b.length - o) throw new Error("short"); const v = b.subarray(o, o + n); o += n; return v; },
+    text() { return new TextDecoder().decode(this.str()); },
+    u32, u64() { const hi = u32(); const lo = u32(); return hi * 4294967296 + lo; },
+    left: () => b.length - o,
+  };
+}
+const SSH_CURVES = { nistp256: "P-256", nistp384: "P-384", nistp521: "P-521" };
+
+// What an OpenSSH key type name means.
+export function sshType(type) {
+  const t = String(type).toLowerCase();
+  if (t.length > 80 || !/^(ssh-|ecdsa-sha2-|sk-|rsa-sha2-|mldsa|ml-dsa)[a-z0-9-]*(@openssh\.com)?$/.test(t)) return null;
+  const sk = t.startsWith("sk-");
+  const cert = t.includes("-cert-v01@openssh.com");
+  if (/ml-?dsa|mlkem|slh-?dsa/.test(t)) return { family: "hybrid", size: "", name: type, sk, cert };
+  if (/ed25519/.test(t)) return { family: "ec", size: "Ed25519", name: "Ed25519", sk, cert };
+  if (/ed448/.test(t)) return { family: "ec", size: "Ed448", name: "Ed448", sk, cert };
+  const m = /nistp(256|384|521)/.exec(t);
+  if (m) return { family: "ec", size: SSH_CURVES["nistp" + m[1]], name: "ECDSA " + SSH_CURVES["nistp" + m[1]], sk, cert };
+  if (/^(ssh-)?rsa|rsa-sha2/.test(t) || t.startsWith("ssh-rsa")) return { family: "rsa", size: 0, name: "RSA", sk, cert };
+  if (/dss|dsa/.test(t)) return { family: "dsa", size: 1024, name: "DSA", sk, cert };
+  return null;
+}
+
+// Decode an OpenSSH public key blob (also certificates). Returns { family, size, name, ca? }.
+export function sshBlob(bytes) {
+  const r = sshReader(bytes);
+  const type = r.text();
+  const info = sshType(type);
+  if (!info) return { type, unknown: true };
+  const out = { ...info, type };
+  if (info.family === "hybrid") return out;
+  if (info.cert) r.str(); // nonce
+  if (info.family === "rsa") { const e = r.str(); const n = r.str(); out.size = bitLen(n); if (!e.length) throw new Error("bad"); }
+  else if (info.family === "dsa") { const p = r.str(); r.str(); r.str(); r.str(); out.size = bitLen(p); }
+  else if (info.size === "Ed25519" || info.size === "Ed448") { const pk = r.str(); if (pk.length !== (info.size === "Ed25519" ? 32 : 57)) throw new Error("bad"); }
+  else { const curve = new TextDecoder().decode(r.str()); const q = r.str(); if (SSH_CURVES[curve] !== info.size || !q.length) throw new Error("bad"); }
+  if (info.sk) r.str(); // application
+  if (info.cert) {
+    out.serial = r.u64(); out.certType = r.u32() === 2 ? "host" : "user"; out.keyId = r.text();
+    const pr = sshReader(r.str()); const principals = []; while (pr.left() > 0) principals.push(pr.text()); out.principals = principals;
+    out.validBefore = (r.u64(), r.u64()); r.str(); r.str(); r.str();
+    const ca = sshBlob(r.str()); out.ca = ca;
+  }
+  return out;
+}
+const sshFingerprint = async (blob) => "SHA256:" + b64of(await digest("SHA-256", blob)).replace(/=+$/, "");
+
+// ── DER / ASN.1
+function der(b, o = 0, end = b.length) {
+  if (o + 2 > end) throw new Error("DER: short");
+  const tag = b[o];
+  let len = b[o + 1];
+  let p = o + 2;
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    if (!n || n > 4 || p + n > end) throw new Error("DER: bad length");
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + b[p++];
+  }
+  if (p + len > end) throw new Error("DER: short");
+  return { tag, start: p, end: p + len, next: p + len, bytes: b.subarray(p, p + len), constructed: !!(tag & 0x20) };
+}
+function derKids(b, node) {
+  const out = [];
+  let o = node.start;
+  while (o < node.end) { const k = der(b, o, node.end); out.push(k); o = k.next; }
+  return out;
+}
+export function oidText(bytes) {
+  if (!bytes.length) return "";
+  const parts = [];
+  let v = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    v = v * 128 + (bytes[i] & 0x7f);
+    if (!(bytes[i] & 0x80)) {
+      if (!parts.length) { const first = v < 80 ? Math.floor(v / 40) : 2; parts.push(first, v - first * 40); } else parts.push(v);
+      v = 0;
+    }
+  }
+  return parts.join(".");
+}
+const intBits = (node) => bitLen(node.bytes);
+
+// SubjectPublicKeyInfo -> { family, size, name }
+function spki(b, node) {
+  const [alg, bits] = derKids(b, node);
+  const [oidN, params] = derKids(b, alg);
+  const oid = oidText(oidN.bytes);
+  const known = OIDS[oid];
+  if (!known) return { family: "unknown", size: "", name: `Unknown algorithm (${oid})`, oid };
+  const [family, label] = known;
+  const key = bits.bytes.subarray(1);
+  if (family === "rsa") { const seq = der(key, 0); const [n] = derKids(key, seq); const size = intBits(n); return { family, size, name: `${label || "RSA"} ${size}` }; }
+  if (family === "dsa") { const p = params ? derKids(b, params)[0] : null; const size = p ? intBits(p) : 1024; return { family, size, name: `DSA ${size}` }; }
+  if (family === "ec" && !label) {
+    const curve = params && params.tag === 0x06 ? CURVE_OIDS[oidText(params.bytes)] || `curve ${oidText(params.bytes)}` : "explicit curve";
+    return { family, size: curve, name: `ECDSA ${curve}` };
+  }
+  return { family, size: label, name: label };
+}
+
+const ATTR = { "2.5.4.3": "CN", "2.5.4.10": "O", "2.5.4.11": "OU", "2.5.4.6": "C", "2.5.4.7": "L", "2.5.4.8": "ST", "1.2.840.113549.1.9.1": "E" };
+function derString(n) {
+  if (n.tag === 0x1e) { let s = ""; for (let i = 0; i + 1 < n.bytes.length; i += 2) s += String.fromCharCode((n.bytes[i] << 8) | n.bytes[i + 1]); return s; }
+  return new TextDecoder().decode(n.bytes);
+}
+function derName(b, node) {
+  const out = [];
+  for (const set of derKids(b, node)) for (const atv of derKids(b, set)) {
+    const [o, v] = derKids(b, atv);
+    const k = ATTR[oidText(o.bytes)];
+    if (k && v) out.push([k, derString(v)]);
+  }
+  return out;
+}
+const nameShort = (n) => (n.find((x) => x[0] === "CN") || n.find((x) => x[0] === "O") || n.find((x) => x[0] === "OU") || ["", ""])[1];
+const nameText = (n) => n.map(([k, v]) => `${k}=${v}`).join(", ");
+function derTime(n) {
+  const s = new TextDecoder().decode(n.bytes);
+  const m = n.tag === 0x17 ? /^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?Z$/.exec(s) : /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?/.exec(s);
+  if (!m) return null;
+  let y = Number(m[1]);
+  if (n.tag === 0x17) y += y < 50 ? 2000 : 1900;
+  return new Date(Date.UTC(y, m[2] - 1, m[3], m[4], m[5], m[6] || 0));
+}
+
+export function parseCert(b) {
+  const cert = der(b, 0);
+  const [tbs, sigAlg] = derKids(b, cert);
+  const f = derKids(b, tbs);
+  let i = 0;
+  if (f[0].tag === 0xa0) i++;
+  i++; // serial
+  i++; // signature
+  const issuer = derName(b, f[i++]);
+  const [nb, na] = derKids(b, f[i++]);
+  const subject = derName(b, f[i++]);
+  const key = spki(b, f[i++]);
+  let ca = false;
+  const san = [];
+  for (; i < f.length; i++) {
+    if (f[i].tag !== 0xa3) continue;
+    for (const ext of derKids(b, derKids(b, f[i])[0])) {
+      const parts = derKids(b, ext);
+      const id = oidText(parts[0].bytes);
+      const val = parts[parts.length - 1];
+      try {
+        if (id === "2.5.29.19") { const seq = der(val.bytes, 0); const k = derKids(val.bytes, seq); ca = !!(k[0] && k[0].tag === 0x01 && k[0].bytes[0]); }
+        if (id === "2.5.29.17") { const seq = der(val.bytes, 0); for (const g of derKids(val.bytes, seq)) if (g.tag === 0x82) san.push(new TextDecoder().decode(g.bytes)); }
+      } catch (e) { /* a damaged extension is skipped */ }
+    }
+  }
+  const sigOid = oidText(derKids(b, sigAlg)[0].bytes);
+  return { key, issuer, subject, ca, san, notBefore: derTime(nb), notAfter: derTime(na), sig: SIG_OIDS[sigOid] || sigOid, selfSigned: nameText(issuer) === nameText(subject) };
+}
+function parseCsr(b) {
+  const csr = der(b, 0);
+  const [info] = derKids(b, csr);
+  const f = derKids(b, info);
+  return { subject: derName(b, f[1]), key: spki(b, f[2]) };
+}
+function parsePkcs8(b) {
+  const seq = der(b, 0);
+  const f = derKids(b, seq);
+  const [oidN, params] = derKids(b, f[1]);
+  const oid = oidText(oidN.bytes);
+  const known = OIDS[oid];
+  if (!known) return { family: "unknown", size: "", name: `Unknown algorithm (${oid})` };
+  const [family, label] = known;
+  if (family === "rsa") { const inner = f[2].bytes; const k = derKids(inner, der(inner, 0)); const size = intBits(k[1]); return { family, size, name: `RSA ${size}` }; }
+  if (family === "ec" && !label) { const curve = params && params.tag === 0x06 ? CURVE_OIDS[oidText(params.bytes)] || "unknown curve" : "unknown curve"; return { family, size: curve, name: `ECDSA ${curve}` }; }
+  if (family === "dsa") { const p = params ? derKids(b, params)[0] : null; const size = p ? intBits(p) : 1024; return { family, size, name: `DSA ${size}` }; }
+  return { family, size: label, name: label };
+}
+
+// ── OpenPGP (RFC 4880 / RFC 9580 / draft PQC)
+const PGP_ALGS = {
+  1: ["rsa"], 2: ["rsa"], 3: ["rsa"], 16: ["elg"], 17: ["dsa"], 18: ["ecdh"], 19: ["ecdsa"], 22: ["eddsa"],
+  25: ["ec", "X25519"], 26: ["ec", "X448"], 27: ["ec", "Ed25519"], 28: ["ec", "Ed448"],
+  30: ["hybrid", "ML-DSA-65 + Ed25519"], 31: ["hybrid", "ML-DSA-87 + Ed448"], 32: ["pq", "SLH-DSA-SHAKE-128s"], 33: ["pq", "SLH-DSA-SHAKE-128f"], 34: ["pq", "SLH-DSA-SHAKE-256s"],
+  35: ["hybrid", "ML-KEM-768 + X25519"], 36: ["hybrid", "ML-KEM-1024 + X448"],
+};
+function pgpKey(body, tag) {
+  const v = body[0];
+  const created = new Date((((body[1] << 24) >>> 0) + (body[2] << 16) + (body[3] << 8) + body[4]) * 1000);
+  let o = v === 3 ? 7 : 5;
+  const algo = body[o++];
+  if (v === 5 || v === 6) o += 4;
+  const [kind, label] = PGP_ALGS[algo] || ["unknown"];
+  const mpiBits = () => (body[o] << 8) | body[o + 1];
+  let family = kind, size = label || "", name;
+  if (kind === "rsa") { size = mpiBits(); family = "rsa"; name = `RSA ${size}`; }
+  else if (kind === "dsa" || kind === "elg") { size = mpiBits(); family = kind === "dsa" ? "dsa" : "elg"; name = `${kind === "dsa" ? "DSA" : "ElGamal"} ${size}`; }
+  else if (kind === "ecdh" || kind === "ecdsa" || kind === "eddsa") { const n = body[o]; const curve = CURVE_OIDS[oidText(body.subarray(o + 1, o + 1 + n))] || "unknown curve"; family = "ec"; size = curve; name = `${kind === "ecdh" ? "ECDH" : kind === "ecdsa" ? "ECDSA" : "EdDSA"} ${curve === "X25519" ? "Curve25519" : curve}`; }
+  else if (kind === "ec") name = label;
+  else if (kind === "hybrid" || kind === "pq") name = label;
+  else name = `Unknown algorithm ${algo}`;
+  return { v, created, family, size, name, secret: tag === 5 || tag === 7, sub: tag === 14 || tag === 7 };
+}
+export async function parsePgp(bytes) {
+  const keys = [];
+  let o = 0;
+  let uid = "";
+  const need = (n) => { if (o + n > bytes.length) throw new Error("The key block is cut short."); };
+  while (o < bytes.length) {
+    const h = bytes[o++];
+    if (!(h & 0x80)) throw new Error("This is not an OpenPGP key block.");
+    need(1);
+    let tag, len;
+    if (h & 0x40) {
+      tag = h & 0x3f;
+      const a = bytes[o++];
+      if (a < 192) len = a;
+      else if (a < 224) { need(1); len = ((a - 192) << 8) + bytes[o++] + 192; }
+      else if (a === 255) { need(4); len = ((bytes[o] << 24) >>> 0) + (bytes[o + 1] << 16) + (bytes[o + 2] << 8) + bytes[o + 3]; o += 4; }
+      else throw new Error("Partial-length packets are not supported here.");
+    } else {
+      tag = (h >> 2) & 15;
+      const lt = h & 3;
+      if (lt === 1) need(2); else if (lt === 2) need(4);
+      if (lt === 0) len = bytes[o++];
+      else if (lt === 1) { len = (bytes[o] << 8) | bytes[o + 1]; o += 2; }
+      else if (lt === 2) { len = ((bytes[o] << 24) >>> 0) + (bytes[o + 1] << 16) + (bytes[o + 2] << 8) + bytes[o + 3]; o += 4; }
+      else len = bytes.length - o;
+    }
+    if (o + len > bytes.length) throw new Error("The key block is cut short.");
+    const body = bytes.subarray(o, o + len);
+    o += len;
+    if (tag === 13) { const u = new TextDecoder().decode(body); const prim = [...keys].reverse().find((x) => !x.sub); if (prim && !prim.uid) prim.uid = u; if (!uid) uid = u; }
+    if ([5, 6, 7, 14].includes(tag)) {
+      if (body.length < 6 || ((body[0] === 5 || body[0] === 6) && body.length < 10) || ![3, 4, 5, 6].includes(body[0])) throw new Error("A key packet is damaged.");
+      const k = pgpKey(body, tag);
+      let pubLen = len;
+      if (k.secret) {
+        // The public part ends where the secret part starts; rebuild it by parsing the key material length.
+        pubLen = pgpPublicLength(body);
+      }
+      const pub = body.subarray(0, pubLen);
+      let fpr = "";
+      if (pubLen > 0) {
+        if (k.v === 4) { const pre = new Uint8Array([0x99, pubLen >> 8, pubLen & 255]); fpr = hexOf(await digest("SHA-1", concat(pre, pub))).toUpperCase(); }
+        else if (k.v === 6 || k.v === 5) { const pre = new Uint8Array([k.v === 6 ? 0x9b : 0x9a, pubLen >>> 24, (pubLen >> 16) & 255, (pubLen >> 8) & 255, pubLen & 255]); fpr = hexOf(await digest("SHA-256", concat(pre, pub))).toUpperCase(); }
+      }
+      if (k.sub) { const prim = [...keys].reverse().find((x) => !x.sub); k.parent = prim; }
+      keys.push({ ...k, fpr });
+    }
+  }
+  return keys;
+}
+const concat = (a, b) => { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+function pgpPublicLength(body) {
+  const v = body[0];
+  if (v === 5 || v === 6) return 10 + (((body[6] << 24) >>> 0) + (body[7] << 16) + (body[8] << 8) + body[9]);
+  if (v !== 4) return 0;
+  const algo = body[5];
+  let o = 6;
+  const mpi = () => { const bits = (body[o] << 8) | body[o + 1]; o += 2 + Math.ceil(bits / 8); };
+  const oid = () => { o += 1 + body[o]; };
+  if ([1, 2, 3].includes(algo)) { mpi(); mpi(); }
+  else if (algo === 17) { mpi(); mpi(); mpi(); mpi(); }
+  else if (algo === 16) { mpi(); mpi(); mpi(); }
+  else if (algo === 19 || algo === 22) { oid(); mpi(); }
+  else if (algo === 18) { oid(); mpi(); o += 1 + body[o]; }
+  else return 0;
+  return o;
+}
+function armorBytes(text) {
+  const lines = text.split(/\r?\n/);
+  let i = 1;
+  while (i < lines.length && lines[i].trim() && lines[i].includes(":")) i++;
+  const data = [];
+  for (; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l) continue;
+    if (l.startsWith("-----")) break;
+    if (l.startsWith("=") && l.length === 5) continue;
+    data.push(l);
+  }
+  return b64bytes(data.join(""));
+}
+
+// ── JWK
+const JWK_CURVES = { "P-256": "P-256", "P-384": "P-384", "P-521": "P-521", secp256k1: "secp256k1", Ed25519: "Ed25519", Ed448: "Ed448", X25519: "X25519", X448: "X448" };
+async function jwkRow(k) {
+  const priv = "d" in k || "priv" in k || "k" in k;
+  if (k.kty === "oct") return { family: "sym", size: "", name: "Symmetric key (oct)", fp: "", label: [k.kid && `kid ${k.kid}`, k.alg].filter(Boolean).join(" · "), priv };
+  let family = "unknown", size = "", name = "", thumb = "";
+  const enc = new TextEncoder();
+  if (k.kty === "RSA") { const n = b64bytes(k.n || "", true); size = n ? bitLen(n) : 0; family = "rsa"; name = `RSA ${size}`; if (k.e && k.n) thumb = JSON.stringify({ e: k.e, kty: k.kty, n: k.n }); }
+  else if (k.kty === "EC" || k.kty === "OKP") { size = JWK_CURVES[k.crv] || k.crv || "unknown curve"; family = "ec"; name = `${k.kty === "EC" ? "ECDSA " : ""}${size}`; if (k.kty === "EC" && k.x && k.y) thumb = JSON.stringify({ crv: k.crv, kty: k.kty, x: k.x, y: k.y }); else if (k.x) thumb = JSON.stringify({ crv: k.crv, kty: k.kty, x: k.x }); }
+  else if (k.kty === "AKP" || /^ML-DSA|^ML-KEM|^SLH-DSA/i.test(k.alg || "")) { family = "pq"; size = k.alg || "post-quantum"; name = size; }
+  else name = `Unknown key type ${k.kty}`;
+  const fp = thumb ? b64of(await digest("SHA-256", enc.encode(thumb))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_") : "";
+  return { family, size, name, fp: fp ? "thumbprint " + fp : "", label: [k.kid && `kid ${k.kid}`, k.alg, k.use].filter(Boolean).join(" · "), priv };
+}
+
+// gpg -k / ssh-add -l listing lines
+const GPG_LINE = /^(pub|sub|sec|ssb)[#>]?\s+([a-z][a-z0-9_]*)(?:\/(?:0x)?([0-9A-F]{8,40}))?\s+(\d{4}-\d\d-\d\d)/i;
+function gpgAlgo(a) {
+  const s = a.toLowerCase();
+  if (/ky\d|ml-?kem|dil\d|ml-?dsa/.test(s)) return { family: "hybrid", size: a, name: a };
+  let m = /^rsa(\d+)$/.exec(s); if (m) return { family: "rsa", size: Number(m[1]), name: `RSA ${m[1]}` };
+  m = /^(dsa|elg)(\d+)$/.exec(s); if (m) return { family: m[1], size: Number(m[2]), name: `${m[1] === "dsa" ? "DSA" : "ElGamal"} ${m[2]}` };
+  if (s === "ed25519") return { family: "ec", size: "Ed25519", name: "Ed25519" };
+  if (s === "cv25519") return { family: "ec", size: "X25519", name: "Curve25519 (cv25519)" };
+  if (s === "ed448") return { family: "ec", size: "Ed448", name: "Ed448" };
+  if (s === "cv448") return { family: "ec", size: "X448", name: "Curve448 (cv448)" };
+  m = /^nistp(256|384|521)$/.exec(s); if (m) return { family: "ec", size: "P-" + m[1], name: "NIST P-" + m[1] };
+  m = /^brainpoolp(256|320|384|512)r1$/.exec(s); if (m) return { family: "ec", size: `brainpoolP${m[1]}r1`, name: `brainpoolP${m[1]}r1` };
+  if (s === "secp256k1") return { family: "ec", size: "secp256k1", name: "secp256k1" };
+  return null;
+}
+const SSH_LIST = /^(\d{3,5}) (SHA256:[A-Za-z0-9+/]{43}|MD5(?::[0-9a-f]{2}){16}) (.*?) ?\(([A-Z0-9-]+)\)$/;
+function sshListAlgo(bits, t) {
+  const s = t.toUpperCase().replace(/-CERT$/, "");
+  if (/MLDSA|ML-DSA/.test(s)) return { family: "hybrid", size: "", name: t };
+  if (s.startsWith("ED25519")) return { family: "ec", size: "Ed25519", name: "Ed25519", sk: s.endsWith("-SK") };
+  if (s.startsWith("ECDSA")) { const c = { 256: "P-256", 384: "P-384", 521: "P-521" }[bits] || `${bits}-bit curve`; return { family: "ec", size: c, name: "ECDSA " + c, sk: s.endsWith("-SK") }; }
+  if (s === "RSA") return { family: "rsa", size: Number(bits), name: `RSA ${bits}` };
+  if (s === "DSA") return { family: "dsa", size: Number(bits), name: `DSA ${bits}` };
+  return null;
+}
+
+// Split a key line into tokens, keeping quoted option values together.
+function keyTokens(line) {
+  const out = [];
+  let cur = "", q = false;
+  let esc1 = false;
+  for (const ch of line) {
+    if (esc1) { cur += ch; esc1 = false; continue; }
+    if (q && ch === "\\") { cur += ch; esc1 = true; continue; }
+    if (ch === '"') { q = !q; cur += ch; continue; }
+    if (!q && (ch === " " || ch === "\t")) { if (cur) out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+const SSH_OPTION = /^(?:(?:command|environment|expiry-time|from|permitlisten|permitopen|principals|tunnel)="|(?:agent-forwarding|cert-authority|no-agent-forwarding|no-port-forwarding|no-pty|no-user-rc|no-x11-forwarding|no-touch-required|port-forwarding|pty|restrict|user-rc|verify-required|touch-required|x11-forwarding)$)/i;
+// Split authorized_keys options on commas outside quotes.
+function optionParts(s) {
+  const out = [];
+  let cur = "", q = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q && ch === "\\") { cur += ch + (s[i + 1] || ""); i++; continue; }
+    if (ch === '"') q = !q;
+    if (ch === "," && !q) { out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+// PEM blocks and RFC 4716 (---- BEGIN SSH2 PUBLIC KEY ----) blocks, found with indexOf so
+// a missing END line cannot make the scan slow.
+function pemBlocks(text) {
+  const out = [];
+  let from = 0, line = 1, counted = 0;
+  const lineOf = (idx) => { for (let i = text.indexOf("\n", counted); i !== -1 && i < idx; i = text.indexOf("\n", i + 1)) line++; counted = idx; return line; };
+  for (;;) {
+    const a = text.indexOf("-----BEGIN ", from);
+    const b = text.indexOf("---- BEGIN SSH2 PUBLIC KEY ----", from);
+    const i = a === -1 ? b : b === -1 ? a : Math.min(a, b);
+    if (i === -1) break;
+    if (i === b) {
+      const end = text.indexOf("---- END SSH2 PUBLIC KEY ----", i);
+      if (end === -1) break;
+      const stop = end + 29;
+      out.push({ index: i, end: stop, kind: "SSH2 PUBLIC KEY", body: text.slice(i + 31, end), whole: text.slice(i, stop), line: lineOf(i) });
+      from = stop;
+      continue;
+    }
+    const close = text.indexOf("-----", i + 11);
+    const kind = close === -1 ? "" : text.slice(i + 11, close);
+    if (!/^[A-Z0-9 ]{3,40}$/.test(kind)) { from = i + 11; continue; }
+    const endTag = `-----END ${kind}-----`;
+    const end = text.indexOf(endTag, close + 5);
+    if (end === -1) { from = close + 5; continue; }
+    const stop = end + endTag.length;
+    out.push({ index: i, end: stop, kind, body: text.slice(close + 5, end), whole: text.slice(i, stop), line: lineOf(i) });
+    from = stop;
+  }
+  return out;
+}
+const IGNORED_BLOCKS = new Set(["EC PARAMETERS", "DH PARAMETERS", "X509 CRL", "PKCS7", "CMS"]);
+export const MAX_KEY_TEXT = 4 * 1048576;
+
+// Read everything that looks like a key. Returns { rows, privateKeys, unread }.
+export async function checkKeys(text) {
+  const rows = [];
+  let privateKeys = 0;
+  const unread = [];
+  if (text.length > MAX_KEY_TEXT) return { rows, privateKeys, unread: ["The text is over 4 MB. Paste fewer keys at a time."] };
+  const add = (row) => { const v = row.family === "elg" ? keyVerdict("rsa", row.size, "ElGamal") : keyVerdict(row.family, row.size); row.findings = [{ sev: v.sev, text: v.text }, ...(row.notes || [])]; row.sev = worst(row.findings.map((f) => f.sev)); row.domain = row.domain || (/SSH|known_hosts|OpenSSH/.test(row.kind) ? "ssh" : /OpenPGP/.test(row.kind) ? "pgp" : /JWK/.test(row.kind) ? "jwk" : "x509"); rows.push(row); };
+  const blocks = pemBlocks(text);
+  let rest = "";
+  let at = 0;
+  for (const bl of blocks) { rest += text.slice(at, bl.index) + bl.whole.replace(/[^\n]/g, " "); at = bl.end; }
+  rest += text.slice(at);
+  const certs = [];
+  for (const m of blocks.map((bl) => [bl.whole, bl.kind, bl.body, bl.line])) {
+    const kind = m[1];
+    const line = m[3];
+    if (IGNORED_BLOCKS.has(kind)) continue;
+    const privNote = { sev: "high", text: "This is a private key. It was read only on this device, but if it was ever pasted or sent anywhere else, treat it as exposed. Share only the public key." };
+    try {
+      if (kind.startsWith("PGP ")) {
+        const bytes = armorBytes(m[0]);
+        if (!bytes) throw new Error("bad armor");
+        const keys = await parsePgp(bytes);
+        if (!keys.length) throw new Error("no key");
+        for (const k of keys) {
+          if (k.secret) privateKeys++;
+          const uid = (k.sub ? k.parent && k.parent.uid : k.uid) || "";
+          add({ line, domain: "pgp", kind: k.sub ? "OpenPGP subkey" : "OpenPGP key", label: k.sub ? (uid ? `subkey of ${uid}` : "subkey") : uid, family: k.family, size: k.size, name: `${k.name} (v${k.v})`, fp: k.fpr ? k.fpr.replace(/(.{4})/g, "$1 ").trim() : "", notes: k.secret ? [privNote] : [], extra: `created ${k.created.toISOString().slice(0, 10)}` });
+        }
+        continue;
+      }
+      if (kind === "SSH2 PUBLIC KEY") {
+        // RFC 4716: header lines are "Name: value", continued with a trailing backslash.
+        const ls = m[2].split(/\r?\n/);
+        let comment = "", cont = false;
+        const data = [];
+        for (const l of ls) {
+          if (cont) { cont = l.endsWith("\\"); continue; }
+          const h = /^([A-Za-z0-9-]{1,64}):\s?(.*)$/.exec(l);
+          if (h) { if (/^comment$/i.test(h[1])) comment = h[2].replace(/^"|"$/g, ""); cont = l.endsWith("\\"); continue; }
+          data.push(l.trim());
+        }
+        const blob = b64bytes(data.join(""));
+        if (!blob) throw new Error("bad");
+        const k = sshBlob(blob);
+        if (k.unknown) throw new Error("bad");
+        add({ line, kind: "SSH public key (RFC 4716)", label: comment, family: k.family, size: k.size, name: `${k.name}${k.family === "rsa" || k.family === "dsa" ? " " + k.size : ""}`, fp: await sshFingerprint(blob), notes: [] });
+        continue;
+      }
+      const body = m[2].split(/\r?\n/).filter((l) => !l.includes(":")).join("");
+      const bytes = b64bytes(body);
+      if (kind === "OPENSSH PRIVATE KEY") {
+        privateKeys++;
+        const magic = "openssh-key-v1\0";
+        if (!bytes || new TextDecoder().decode(bytes.subarray(0, 15)) !== magic) throw new Error("bad");
+        const r = sshReader(bytes.subarray(15));
+        const cipher = r.text(); r.str(); r.str();
+        const n = r.u32();
+        if (n < 1) throw new Error("bad");
+        const blob = r.str();
+        const k = sshBlob(blob);
+        add({ line, kind: "OpenSSH private key", label: cipher === "none" ? "not passphrase-protected" : "passphrase-protected", family: k.family, size: k.size, name: k.unknown ? k.type : `${k.name}${k.family === "rsa" ? " " + k.size : ""}`, fp: await sshFingerprint(blob), notes: [privNote, ...(cipher === "none" ? [{ sev: "medium", text: "The key file has no passphrase." }] : [])] });
+        continue;
+      }
+      if (kind.includes("ENCRYPTED") || /Proc-Type: 4,ENCRYPTED/.test(m[2])) { privateKeys++; add({ line, kind: "Encrypted private key", label: "", family: "unknown", size: "", name: "Algorithm hidden by the passphrase", fp: "", notes: [privNote] }); continue; }
+      if (!bytes) throw new Error("bad base64");
+      if (/CERTIFICATE$/.test(kind) && !kind.includes("REQUEST")) {
+        const c = parseCert(bytes);
+        const fp = hexOf(await digest("SHA-256", bytes), ":").toUpperCase();
+        const notes = [];
+        const now = Date.now();
+        if (c.ca && c.key.family === "ec" && c.key.size === "P-256") notes.push({ sev: "high", text: "This is a CA certificate with a P-256 key. Chrome intends to stop trusting P-256 CA keys from 15 March 2027." });
+        // Chrome: "As of March 15, 2027, Chrome intends to stop trusting CA keys using ECDSA P-256"
+        // (https://blog.google/security/keeping-https-connections-safe-in-chrome/).
+        if (/SHA-1|MD5/.test(c.sig)) notes.push({ sev: "high", text: `Signed with ${c.sig}, a broken hash.` });
+        if (c.notAfter && c.notAfter.getTime() < now) notes.push({ sev: "medium", text: `Expired on ${c.notAfter.toISOString().slice(0, 10)}.` });
+        certs.push({ c, notes, at: rows.length });
+        add({ line, kind: c.ca ? (c.selfSigned ? "Root CA certificate" : "CA certificate") : "Certificate", label: nameShort(c.subject) || nameText(c.subject), family: c.key.family, size: c.key.size, name: c.key.name, fp: "SHA-256 " + fp, notes, extra: `issuer ${nameShort(c.issuer) || "?"} · signed with ${c.sig}${c.notAfter ? ` · valid until ${c.notAfter.toISOString().slice(0, 10)}` : ""}${c.san.length ? ` · ${c.san.slice(0, 3).join(", ")}${c.san.length > 3 ? ` +${c.san.length - 3}` : ""}` : ""}` });
+        continue;
+      }
+      if (kind.includes("CERTIFICATE REQUEST")) {
+        const c = parseCsr(bytes);
+        add({ line, kind: "Certificate request", label: nameShort(c.subject) || nameText(c.subject), family: c.key.family, size: c.key.size, name: c.key.name, fp: "", notes: [] });
+        continue;
+      }
+      if (kind === "PUBLIC KEY") {
+        const k = spki(bytes, der(bytes, 0));
+        add({ line, kind: "Public key", label: "", family: k.family, size: k.size, name: k.name, fp: "SHA-256 " + hexOf(await digest("SHA-256", bytes), ":").toUpperCase(), notes: [] });
+        continue;
+      }
+      if (kind === "RSA PUBLIC KEY") {
+        const [n] = derKids(bytes, der(bytes, 0));
+        const size = intBits(n);
+        add({ line, kind: "Public key", label: "PKCS#1", family: "rsa", size, name: `RSA ${size}`, fp: "", notes: [] });
+        continue;
+      }
+      if (kind === "PRIVATE KEY") { privateKeys++; const k = parsePkcs8(bytes); add({ line, kind: "Private key", label: "PKCS#8", family: k.family, size: k.size, name: k.name, fp: "", notes: [privNote] }); continue; }
+      if (kind === "RSA PRIVATE KEY") { privateKeys++; const k = derKids(bytes, der(bytes, 0)); const size = intBits(k[1]); add({ line, kind: "Private key", label: "PKCS#1", family: "rsa", size, name: `RSA ${size}`, fp: "", notes: [privNote] }); continue; }
+      if (kind === "EC PRIVATE KEY") {
+        privateKeys++;
+        const k = derKids(bytes, der(bytes, 0));
+        const p = k.find((x) => x.tag === 0xa0);
+        const curve = p ? CURVE_OIDS[oidText(der(bytes, p.start, p.end).bytes)] || "unknown curve" : "unknown curve";
+        add({ line, kind: "Private key", label: "SEC 1", family: "ec", size: curve, name: `ECDSA ${curve}`, fp: "", notes: [privNote] });
+        continue;
+      }
+      if (kind === "DSA PRIVATE KEY") { privateKeys++; add({ line, kind: "Private key", label: "", family: "dsa", size: 1024, name: "DSA", fp: "", notes: [privNote] }); continue; }
+      unread.push(`Line ${line}: a ${kind.toLowerCase()} block is not a key or certificate.`);
+    } catch (e) {
+      unread.push(`Line ${line}: this ${kind.toLowerCase()} block could not be read.`);
+    }
+  }
+  // Who signed each certificate: use the issuer's real key when it is in the paste.
+  for (const { c, at: idx } of certs) {
+    if (c.selfSigned || !/^ECDSA/.test(c.sig)) continue;
+    const row = rows[idx];
+    const issuer = certs.find((x) => x.c !== c && nameText(x.c.subject) === nameText(c.issuer));
+    let note = null;
+    if (issuer) { const v = keyVerdict(issuer.c.key.family, issuer.c.key.size); if (v.sev === "high") note = { sev: "medium", text: `Issued by ${nameShort(issuer.c.subject) || "a CA"}, whose ${issuer.c.key.name} key needs replacing. A leaf is only as strong as the keys above it.` }; }
+    else if (/SHA-256/.test(c.sig)) note = { sev: "low", text: "Signed with ECDSA SHA-256: the issuing CA key may be P-256. Check the issuer certificate too." };
+    if (note) { row.findings.push(note); row.sev = worst(row.findings.map((f) => f.sev)); }
+  }
+  // JWK / JWKS
+  const trimmed = rest.trim();
+  if (trimmed.startsWith("{") || /^\[\s*[{\]]/.test(trimmed)) {
+    try {
+      const j = JSON.parse(trimmed);
+      const list = Array.isArray(j) ? j : Array.isArray(j.keys) ? j.keys : [j];
+      const keys = list.filter((k) => k && typeof k === "object" && typeof k.kty === "string");
+      if (!keys.length) unread.push("The JSON has no JWK keys (objects with a \"kty\").");
+      for (const k of keys) {
+        const r = await jwkRow(k);
+        if (r.priv) privateKeys++;
+        add({ line: 0, kind: r.priv ? "JWK private key" : "JWK", label: r.label, family: r.family, size: r.size, name: r.name, fp: r.fp, notes: r.priv ? [{ sev: "high", text: r.family === "sym" ? "This JWK is a secret key (\"k\"). Never publish it." : "This JWK holds a private key (\"d\"). Publish only the public part." }] : [] });
+      }
+      rows.sort((a, b) => a.line - b.line);
+      return { rows, privateKeys, unread };
+    } catch (e) { if (trimmed.startsWith("{")) { unread.push("The text looks like JSON but is not valid JSON."); return { rows, privateKeys, unread }; } }
+  }
+  const lines = rest.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith("#")) continue;
+    const line = i + 1;
+    let m = GPG_LINE.exec(raw);
+    if (m) {
+      const a = gpgAlgo(m[2]);
+      if (a) { add({ line, kind: /^(sub|ssb)$/i.test(m[1]) ? "OpenPGP subkey (gpg listing)" : "OpenPGP key (gpg listing)", label: m[3] ? `key ${m[3]}` : "", family: a.family, size: a.size, name: a.name, fp: "", notes: [] }); continue; }
+    }
+    m = SSH_LIST.exec(raw);
+    if (m) {
+      const a = sshListAlgo(m[1], m[4]);
+      if (a) { add({ line, kind: "SSH key (fingerprint listing)", label: m[3], family: a.family, size: a.size, name: a.name + (a.sk ? " (security key)" : ""), fp: m[2], notes: a.sk ? [{ sev: "info", text: "Hardware security key: make sure the new key really is P-384 or post-quantum, because ssh-keygen ignores -b for -sk keys." }] : [] }); continue; }
+    }
+    const tok = keyTokens(raw);
+    let found = false;
+    for (let t = 0; t < tok.length - 1 && t < 12; t++) {
+      if (!sshType(tok[t]) || !KC_B64.test(tok[t + 1])) continue;
+      const blob = b64bytes(tok[t + 1]);
+      if (!blob) continue;
+      let k;
+      try { k = sshBlob(blob); } catch (e) { k = null; }
+      if (!k || k.unknown || (k.type !== tok[t] && sshType(k.type)?.family !== sshType(tok[t]).family)) { unread.push(`Line ${line}: the ${tok[t]} key data is damaged.`); found = true; break; }
+      const prefix = tok.slice(0, t);
+      const marker = prefix[0] && prefix[0].startsWith("@") ? prefix.shift() : "";
+      const isOptions = prefix.length && prefix.every((p) => optionParts(p).every((x) => SSH_OPTION.test(x)));
+      const comment = tok.slice(t + 2).join(" ");
+      const notes = [];
+      if (k.sk) notes.push({ sev: "info", text: "Hardware security key: make sure the new key really is P-384 or post-quantum, because ssh-keygen ignores -b for -sk keys." });
+      if (k.cert && k.ca && k.ca.unknown) notes.push({ sev: "medium", text: `Certificate signed by a CA key of unknown type (${k.ca.type}). Check it by hand.` });
+      else if (k.cert && k.ca) { const cv = keyVerdict(k.ca.family, k.ca.size); notes.push({ sev: cv.sev === "ok" ? "info" : cv.sev, text: `Certificate signed by a ${k.ca.name}${k.ca.family === "rsa" ? " " + k.ca.size : ""} CA key. ${cv.sev === "high" ? "The CA key needs replacing too." : ""}`.trim() }); }
+      let kind = "SSH public key";
+      if (k.cert) kind = `SSH ${k.certType} certificate`;
+      else if (marker === "@cert-authority") kind = "SSH CA (known_hosts)";
+      else if (marker === "@revoked") kind = "Revoked key (known_hosts)";
+      else if (prefix.length && !isOptions) kind = "SSH host key (known_hosts)";
+      else if (prefix.length) kind = "SSH key with options (authorized_keys)";
+      const host = prefix.length && !isOptions ? (prefix[0].startsWith("|1|") ? "hashed host name" : prefix[0].split(",").slice(0, 2).join(", ")) : "";
+      add({ line, kind, label: comment || host || (k.keyId ? `id ${k.keyId}` : ""), family: k.family, size: k.size, name: `${k.name}${k.family === "rsa" || k.family === "dsa" ? " " + k.size : ""}${k.sk ? " (security key)" : ""}`, fp: await sshFingerprint(blob), notes, extra: host && comment ? host : "" });
+      found = true;
+      break;
+    }
+    if (!found && /^(ssh-|ecdsa-|sk-)/.test(raw)) unread.push(`Line ${line}: this looks like an SSH key but could not be read.`);
+  }
+  rows.sort((a, b) => a.line - b.line);
+  return { rows, privateKeys, unread };
+}
+
+// What to run instead, for the kinds of key found.
+export function keyAdvice(rows) {
+  const bad = rows.filter((r) => KEY_RANK[r.sev] >= 2);
+  if (!bad.length) return [];
+  const kinds = new Set(bad.map((r) => r.domain));
+  const out = [];
+  if (kinds.has("ssh")) out.push({ title: "SSH keys", lines: ["ssh-keygen -t mldsa44-ed25519 -a 100   # post-quantum hybrid: OpenSSH 10.6+, and only where every server and service accepts it", "ssh-keygen -t ecdsa -b 384 -a 100      # P-384: the stopgap most servers accept today", "ssh-keygen -t rsa -b 4096 -a 100       # RSA-4096: when a password manager or service has no P-384"], note: "Add the new key everywhere, test a new login, then remove the old key from authorized_keys, Git hosts and your agent. Check a hardware (-sk) key's real type after you create it." });
+  if (kinds.has("x509")) out.push({ title: "Certificates and TLS keys", lines: ["openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout site.key -out site.csr", "certbot certonly --key-type ecdsa --elliptic-curve secp384r1 -d example.com"], note: "For a private CA, move the root and intermediates first (ML-DSA if your stack has it, otherwise P-384 or RSA-3072), because a leaf is only as strong as the keys above it." });
+  if (kinds.has("pgp")) out.push({ title: "OpenPGP keys", lines: ['gpg --quick-gen-key "Your Name <you@example.com>" rsa4096'], note: "Or, with GnuPG 2.5+, a post-quantum key (ML-KEM encryption subkey). Publish the new key, sign it with the old one, then revoke the old key when people have switched." });
+  if (kinds.has("jwk")) out.push({ title: "JWT / JWK signing keys", lines: ['openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out jwt-es384.pem   # sign with ES384'], note: "Publish the new key in your JWKS next to the old one, switch signing, and drop the old key after the longest token lifetime. ML-DSA for JOSE is still a draft." });
+  return out;
+}
+
+const keyCsvCell = (v) => { const s = String(v ?? ""); return /^[=+\-@\t\r\n]/.test(s.trimStart()) ? `"'${s.replace(/"/g, '""')}"` : /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+export const keyCsv = (rows) => ["line,kind,label,algorithm,fingerprint,verdict,finding", ...rows.map((r) => [r.line || "", r.kind, r.label, r.name, r.fp, KEY_LABEL[r.sev], r.findings.map((f) => f.text).join(" ")].map(keyCsvCell).join(","))].join("\n");
+
+// Sample: freshly made keys with example.com names. Public parts only.
+const KEY_SAMPLE = `# ~/.ssh/authorized_keys (sample keys made for this demo)
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIGIGuEzKmkpc3S9/oN1EIJYBTUDHDU+d+j2FPb2C6Ju laptop-2023@example.com
+from="203.0.113.0/24",no-pty ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMvs6d38rLs5UI7hh3uuAGw+vM1HALURu4BgbpshqRyCyCxm2b4ZmfLQTj8XOTQ7wsB8xkbAPfUMwcftRPEfYMc= ci-deploy@example.com
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCW39Rtd1KU7s9Ml4Uut9+Q96etVqJnMXnfhok6qah92VWTvjFuAJrehQdgB9mLkKgt3J85n1tgWc186nOKnwwEm7lGgzHLcUfA62PUhB1FUiQUxgK9iTwpTE0fOwSzimKebZG6GPdspDL29TFWP6GKRg9jnP3UQ8MtSpPbMxcDE7HBOerkIfGpFDyD8Mln7RZeRpgJuifEApsWblnk7foehOgZU/8FJRCNo31LmtlRDmTmQxJNavLPuwTRjqvewi8jLyIs/mRUnHsPwzMNrV61dv/81Mq8P75hC9XlS8kpzG64nYuATz1iEz1Et1gjU6XUSanIb9DwOfsazIqjQ8yt old-build@example.com
+ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBAZlOct9V3y0iFVbI0sDwDFhWGI0zq1aH6U/gtKvWO7XIWLnnWlH93edQ4PQG0YOfzd334k7MjaFYE+QDlgtNQwwxlbwyKDctVtIEtOEEb7T5E/sVEDmOP1vfdv/9pe/XA== new-laptop-2026@example.com
+
+# ssh-add -l
+256 SHA256:Xq0n1d3V8bM6yKc2s9Tt4Hh7Rr5Pp2Ww0Ee8Uu6Ii4A hardware-key@example.com (ED25519-SK)
+
+# Private CA and a web server certificate
+-----BEGIN CERTIFICATE-----
+MIIBvzCCAWWgAwIBAgIUGA9W6sKi4mlz+RojDDx3rrampn8wCgYIKoZIzj0EAwIw
+NTEhMB8GA1UEAwwYRXhhbXBsZSBJbnRlcm5hbCBSb290IENBMRAwDgYDVQQKDAdF
+eGFtcGxlMB4XDTI2MTIwOTA1NTY0MFoXDTM2MTIwNjA1NTY0MFowNTEhMB8GA1UE
+AwwYRXhhbXBsZSBJbnRlcm5hbCBSb290IENBMRAwDgYDVQQKDAdFeGFtcGxlMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELBGuKQenyEsE6ARe+UoxSVH7+ThLUZXP
+UiGyGR6gbYdlSKsN19LGHSvGRxs6Xi6DIAoLq9/lfsjQ6v0VR2GoG6NTMFEwHQYD
+VR0OBBYEFC4vIwoJmeKVzQsCIIn6AJWA6ZhjMB8GA1UdIwQYMBaAFC4vIwoJmeKV
+zQsCIIn6AJWA6ZhjMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIg
+F/zQEEIE0ksGY19osE6e1A3GdKq89S3Ep0EEJRtiL3kCIQCcmlsVipZ2a9q0Q+dE
+p1Rp2WGUT8EQpIUuV2pnvJBOFw==
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIB3DCCAYOgAwIBAgIUT2zWng3NkNVKlEbo/wKihmEced4wCgYIKoZIzj0EAwIw
+NTEhMB8GA1UEAwwYRXhhbXBsZSBJbnRlcm5hbCBSb290IENBMRAwDgYDVQQKDAdF
+eGFtcGxlMB4XDTI2MTIwOTA1NTY0MFoXDTI3MDMwOTA1NTY0MFowGjEYMBYGA1UE
+AwwPYXBwLmV4YW1wbGUuY29tMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE5FQI5dNH
+K85pQ89u+D3wMPqjbq4XH8jjv7TDLId63hrgYUYMNHsoD8xMTbl0ixX6ZSk/+vEO
+hFRLoZXlAy8L7fPn3B73SRruosnkZxyXaNIYJza/4PgwgwKQiGNbO+BTo28wbTAr
+BgNVHREEJDAigg9hcHAuZXhhbXBsZS5jb22CD3d3dy5leGFtcGxlLmNvbTAdBgNV
+HQ4EFgQUsM6vOgLn2RSjMs5Dn+mqkulU1icwHwYDVR0jBBgwFoAULi8jCgmZ4pXN
+CwIgifoAlYDpmGMwCgYIKoZIzj0EAwIDRwAwRAIgE6mk58Yo71s8gHBVOnuZ7yvE
+iVE9zi1SGL+bd/v71+oCIE8JIHI20EZBsnKag8NVml1Cnzc8mGe5g9xhSxomuyEf
+-----END CERTIFICATE-----
+
+# PGP public key
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEaxjtoBYJKwYBBAHaRw8BAQdAX8uJOWg8YRfrKRkKzMbfcL1riNDo/9k+nlVP
+ayjdXJK0IlNhbXBsZSBTaWduZXIgPHNpZ25lckBleGFtcGxlLmNvbT6IkAQTFgoA
+OBYhBP0VYI20GnoqfOvyEEonrSKquMdzBQJrGO2gAhsDBQsJCAcCBhUKCQgLAgQW
+AgMBAh4BAheAAAoJEEonrSKquMdzM/wA/1R/9GSEVTnuzRa9TcW6yNJ5HYLDqTpo
+w/beB98uWLBNAQDiPoKJOVn3UxeENDHfTQamGDgDGKZ5K626vOorE+tZD7g4BGsY
+7aASCisGAQQBl1UBBQEBB0B2TuYIFwzgdsk8nfnOKoEj3vT2JglsK8roydHxtxVl
+TQMBCAeIeAQYFgoAIBYhBP0VYI20GnoqfOvyEEonrSKquMdzBQJrGO2gAhsMAAoJ
+EEonrSKquMdzmPAA/0Shmnh0eXER5yBB/AY7DCsmABSKC5TD5ft0hOtQ9BxFAQC2
+UPiBVbComgj6XGnFOy/6S1fywLuLnWvlnXa8Bt1nCA==
+=p21u
+-----END PGP PUBLIC KEY BLOCK-----
+
+# A post-quantum key (ML-DSA-65)
+-----BEGIN PUBLIC KEY-----
+MIIHsjALBglghkgBZQMEAxIDggehAFJ8KYhxY2mWICGoB7zzTSEHmGuoYJ8XJnTi
+kk8Kv7PeDAaLdGIQHByw9CPZN6bN0Oym7JZChqSm6UQQFSCS4e9w5gM45tDlYF8j
+zRCboNyW+wwz8pX3SGcuFZIEAWRFo9DrtFT1FIWwMVPTqvnjAHeQeqfdfVe0VY6x
+0C6A8FpPVQ1JMK+cIeeLk5tFt5Bf7XwbiOvCIczUggryxIiQyl4kYqWXK9LlKS7V
+sGU6Pd7D3MyUvjN1P4M2Q64opbRJBYgK5i/w8GsrR/RIPM1fp7Z/DD6PK3IpeGd/
+nq1dbkappDi1LGj3P9DEiQ4sRcwetwCdWHW38WPmXuGGKMhZWBEnN39rQWi8YTGW
+xm68Xkp75r9OZzyo7mXaE9vc38QIG62ze+XCJcC7mK+1IBhL1wAYAeYFZ0R71UCD
+i05hSWJE0Ctrir9ccWsHayCcXVGUUL1rMVjTaTbgSt7sY2tT8+f3HzNTqvqOQkYf
+5bQ+n/r0irNYDEAKf2mkClDK40GM8CyD2CDAM4DO1/WBJ4i9A/0yHdVaZdfqPu/S
+QHAI1a85nYlUpaEFODkMpwAnD+pCEPQcNj70nGDPDFeu/RrbVZoIkrFbnSVwM1LS
+WnU7JX8YDyf6WETECYrCc+E/DgUdzLqhhlcafCM4DhwbRqPK2ftM1al47bKpoRAX
+k+M1RGT9PWQKj4+x7VUorOIcXMrRzweA6mnqxUbwWip2K5BhZI8TVmZLp++xIGgP
+RTD1dizFtMy0kckXuSHvrMaKQZhqlSl6ZVzvcVRjA8zHh5GbKKo9LoOtBhcC7TV1
+hi8Nsh+IpJMPvUIoMLmAxEtvo43n5wjQi8FtbGq8l7aTCv7zyBVDpWJT07HSxi+i
+iebhtf93Krp/dXXvmkJlTHx1UGwaRcWzrZIXWh9MN6B97hu96ky0s5IeqwOEKdn0
+CMrhyZ2hCE4xuHfufq8AqhMeYr4dtxrLQOy1oh/CDke5LGDWToWe2hoOtR/ec4oL
+YfmCMD9o6Ehtj3B9KopLODztd+Q3CpLwpvNA+ecnGGg00TbGb1PN4DqbGyNqfsz0
+A3K/PzH5r5g04Gnn8eYq9j1w2IRREQtUuMMEJjZOZ3YIM4GwDs+7lMZsrzvSPKYj
+y2TMmn+nWolbdFdmok7HpohgfKqQBz2y44aN9BcRWWyZwhZemGyWtFllI5+FKYm0
+8EQ06U1mip+gizy/HxxUnvOj+8Tm/F7SDxCoz2PakLWl5YpaTBLSSXvROnlPG1Xu
+x3KB8FRUOH2tcvQ9ssqybl1yUShzTAtm1MKa83RfpxK0qMnUq7/7Mqn37gMfqbA/
+McO1SGBUFedTpszNt16YKdy8FXjbHfeQf+sIoxd71kLAq66SOpjrbZteF1FtHGGe
+njHIENPphfYIXzu8lMDhGpZUZYG+lkaRoJ2Bsb+wTK2QWejIEgRlwnqJgE9Gwxku
+LIVBL/LwObskTMYqMQski9khueM+2qh5tAnu903HCmqOaMjS++KLy/ZK5cp+zrW4
+8OHwJBjd4NTMgzdxcXJy4K/3rCt+WeFgM4MUnhpINDfuv+hyxPkluvU7H2qd42Ic
+9hIHQoR93YtHyy0TSGrBIIP9SaGcVFIpSgNYzYj8LE5fegdpoquMNu006RPb7iCW
+rMprbRPukM/lU++sxCyF6OuS1WFsVfhCY9CuyCzZIZB0ozoUzCLbxyLnwCwk4EOm
+TV2A+lLOJmhv+tYSpDz5fRU9BDJyWChq0QJE5hYJRkEpuX9Oq9KhgWNGLRQgqel+
+0kQG5f8ahzmiFisnw19s2LX2pM/70pEM6Q9aMDQhteI0dOfCNlavHZMkN0iyWlU+
+PL/jvWquMy13NOGaHmCBd/WMHi5SSBQIG/zOEJUuPHYyEeyajhn/08vIRkKc4zN7
+oAO/FypECmTIi15MH5v50V+f1BoUcRGc7Q3H7ynTs6PjsTzyLcTkYj7gRVz8aQ/u
+ODfy34Orq5216CFfESNRVaIFrY6yc3M1qiyGu+SbacXaP2Fp/7SFSl672rPfTJ6d
+cVb5taEiZKs/uy5OxC0c41Wec1FD0ZYESHLxvgsQv44IDDdIQj13i2Q6Dan1p8Q1
+8pz4w8izmejjyerzYixYB8kRtxfpPA1J4D7SNnQ0EJ314xiyCGuElTgX1EhpDMLQ
++6bo3o6wOy3hoo0WSszho3GeakogaNbhitDMctBGEP/eA8CnXpLwMxOYjdrP+hL3
+YRINeq2AnPKn8X9PtNxhorWwvbs2umpXCaxYv3QV1uGph/0gceEH36h46zI1/HUw
+rCzh6XNPp07ZURXLGfcXvvI6HzRu9QwUSLIezPruTmJk+x606u7MJYsEK4PnDYrI
+hkyRWsuWMYfPJm+D6yhJl7AV/dWyx/hMYr7Aqi1n3or4KEQ7YgyF/pKOaUB4elFo
+sva0fcSoYgFg0tNjQOrgHuakYpII6a7p1eEOadbEQ2mY39E0lbnfCk9adO3DzdLn
+zoMJMXiyyZE7zryfv4n+TNxBz6ZFRKkpyg3DokDAIm2AGggrGx/nNTn296jZj0jG
+AC4tuOKJnncpTY3b9MbTojqYr2651Ve5v6dR0tLmwyrvQPHsCdC4H68pwdTSh7NC
+l7n4LCs6
+-----END PUBLIC KEY-----`;
+
+const keycheck = {
+  id: "keycheck",
+  name: "Key & certificate checker",
+  desc: "Find SSH, PGP and TLS keys on P-256, Ed25519 or other algorithms you should replace now.",
+  category: "Privacy",
+  icon: "key",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Keys and certificates",
+        tools: `<button type="button" class="button small quiet" id="keycheck-sample">Try a sample</button>${clearButton("keycheck-input")}`,
+        body: `<label class="sr-only" for="keycheck-input">Keys or certificates</label><textarea id="keycheck-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="Paste .pub files, authorized_keys, known_hosts, the output of ssh-add -L, ssh-add -l or gpg -k, PEM certificates or public keys, a PGP public key block, or a JWKS."></textarea><div class="field"><label for="keycheck-file">Or open key or certificate files</label><input id="keycheck-file" type="file" multiple accept=".pub,.pem,.crt,.cer,.der,.csr,.asc,.gpg,.key,.json,.jwk,.txt,text/plain,application/json"><span class="hint">Files are read on this device and never uploaded. Use public keys: a private key is recognised, but it should not be pasted anywhere.</span></div>`,
+        foot: `<p id="keycheck-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Verdicts",
+        tools: `<button type="button" class="button small" id="keycheck-csv" disabled>Download CSV</button>`,
+        body: `<div class="table-scroll"><table class="data-table key-table"><caption class="sr-only">Keys found, with algorithm, fingerprint and verdict</caption><thead><tr><th scope="col">Line</th><th scope="col">Key</th><th scope="col">Algorithm and fingerprint</th><th scope="col">Verdict</th></tr></thead><tbody id="keycheck-table"><tr><td colspan="4">Paste keys or certificates to check them.</td></tr></tbody></table></div><div id="keycheck-advice" class="key-advice"></div><p class="hint">Verdicts follow the December 2026 guidance (NSA advisory, Chrome's P-256 CA plan): replace 256-bit curves (P-256, Ed25519, Curve25519), DSA and RSA under 2048 bits; RSA-3072+ and P-384/P-521 are stopgaps; ML-DSA and ML-KEM (and hybrids) are the goal. Key exchange is a separate question: see the post-quantum key exchange checker.</p>`,
+      }),
+    );
+    const input = $(root, "#keycheck-input");
+    const summary = $(root, "#keycheck-summary");
+    const body = $(root, "#keycheck-table");
+    const advice = $(root, "#keycheck-advice");
+    const csv = $(root, "#keycheck-csv");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let last = null;
+    let gen = 0;
+    const empty = (msg) => { body.innerHTML = `<tr><td colspan="4">${esc(msg)}</td></tr>`; advice.innerHTML = ""; csv.disabled = true; last = null; };
+    async function run(text) {
+      const my = ++gen;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; empty("Paste keys or certificates to check them."); return; }
+      let r;
+      try { r = await checkKeys(text); } catch (e) { r = { rows: [], privateKeys: 0, unread: ["The text could not be read."] }; }
+      if (my !== gen) return;
+      if (!r.rows.length) {
+        summary.dataset.state = "error";
+        summary.textContent = r.unread.length ? r.unread.slice(0, 3).join(" ") : "No keys or certificates found. Paste a .pub line, a PEM block, a PGP key block or a JWKS.";
+        empty("No keys found.");
+        return;
+      }
+      last = r.rows;
+      body.innerHTML = r.rows.map((x) => `<tr data-sev="${x.sev}"><td>${x.line ? `<button type="button" class="button small quiet gha-line" data-line="${x.line}" aria-label="Go to line ${x.line}">${x.line}</button>` : ""}</td><th scope="row"><span class="key-kind">${esc(x.kind)}</span>${x.label ? `<br><span class="hint key-label">${esc(x.label)}</span>` : ""}</th><td><span class="key-alg">${esc(x.name)}</span>${x.fp ? `<br><span class="mono key-fp">${esc(x.fp)}</span>` : ""}${x.extra ? `<br><span class="hint key-extra">${esc(x.extra)}</span>` : ""}</td><td><ul class="mcp-findings">${x.findings.map((f, i) => `<li><span class="hc-sev" data-sev="${f.sev}">${i === 0 ? KEY_LABEL[f.sev] : f.sev === "info" ? "Info" : SEV_LABEL[f.sev] || KEY_LABEL[f.sev]}</span> ${esc(f.text)}</li>`).join("")}</ul></td></tr>`).join("");
+      const tips = keyAdvice(r.rows);
+      advice.innerHTML = tips.length ? `<h3 class="key-advice-title">What to make instead</h3>${tips.map((t) => `<div class="key-tip"><h4>${esc(t.title)}</h4><pre class="code key-cmd" tabindex="0" role="region" aria-label="Commands for ${esc(t.title)}">${esc(t.lines.join("\n"))}</pre><p class="hint">${esc(t.note)}</p></div>`).join("")}` : "";
+      csv.disabled = false;
+      const n = (s) => r.rows.filter((x) => x.findings[0].sev === s).length;
+      summary.dataset.state = n("high") || r.privateKeys ? "error" : "ok";
+      summary.textContent = `${r.rows.length} key${r.rows.length === 1 ? "" : "s"}: ${n("high")} to replace, ${n("medium")} weak stopgap, ${n("low")} stopgap, ${n("ok")} post-quantum.${r.privateKeys ? ` ${r.privateKeys} private key${r.privateKeys === 1 ? "" : "s"} pasted: share only public keys.` : ""}${r.unread.length ? ` ${r.unread.length} item${r.unread.length === 1 ? "" : "s"} not read (${r.unread[0]}${r.unread.length > 1 ? " …" : ""})` : ""}`;
+    }
+    on(body, "click", (e) => {
+      const b = e.target.closest("[data-line]");
+      if (!b || !input.value) return;
+      const line = Number(b.dataset.line);
+      const rows = input.value.split("\n");
+      const start = rows.slice(0, line - 1).reduce((n, x) => n + x.length + 1, 0);
+      input.focus();
+      input.setSelectionRange(start, start + (rows[line - 1] || "").length);
+      const lh = parseFloat(getComputedStyle(input).lineHeight) || 20;
+      input.scrollTop = Math.max(0, (line - 3) * lh);
+    });
+    let timer = 0;
+    on(input, "input", () => { clearTimeout(timer); timer = setTimeout(() => run(input.value), 200); });
+    on($(root, "#keycheck-sample"), "click", () => { input.value = KEY_SAMPLE; run(input.value); });
+    on($(root, "#keycheck-file"), "change", async (e) => {
+      const files = [...e.target.files];
+      e.target.value = "";
+      if (!files.length) return;
+      const parts = [];
+      const skipped = [];
+      try {
+        for (const f of files.slice(0, 50)) {
+          if (f.size > 2 * 1048576) { skipped.push(`${f.name} is over 2 MB`); continue; }
+          let bytes = new Uint8Array(await f.arrayBuffer());
+          let text;
+          if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder("utf-16le").decode(bytes.subarray(2));
+          else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder("utf-16be").decode(bytes.subarray(2));
+          else { if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3); text = new TextDecoder().decode(bytes); }
+          if (bytes[0] === 0x30 && !/-----BEGIN|ssh-|ecdsa-/.test(text)) {
+            // Binary DER: a certificate or a public key.
+            let label = "CERTIFICATE";
+            try { parseCert(bytes); } catch (err) { label = "PUBLIC KEY"; }
+            text = `-----BEGIN ${label}-----\n${b64of(bytes).replace(/(.{64})/g, "$1\n")}\n-----END ${label}-----`;
+          } else if ([0x98, 0x99, 0x9a, 0x94, 0x95, 0xc6, 0xc5].includes(bytes[0]) && !/^[\t\n\r\x20-\x7e]*$/.test(text.slice(0, 200))) {
+            // Binary OpenPGP (gpg --export without --armor).
+            text = `-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n${b64of(bytes).replace(/(.{64})/g, "$1\n")}\n-----END PGP PUBLIC KEY BLOCK-----`;
+          }
+          parts.push(`# ${f.name.replace(/[\r\n]/g, " ")}\n${text.trim()}`);
+        }
+      } catch (err) { skipped.push("a file could not be read"); }
+      if (files.length > 50) skipped.push(`${files.length - 50} files over the limit of 50`);
+      input.value = parts.join("\n\n");
+      await run(input.value);
+      if (skipped.length) { summary.dataset.state = "error"; summary.textContent = `${summary.textContent} Skipped: ${skipped.join("; ")}.`.trim(); }
+    });
+    on(csv, "click", () => { if (last) download(keyCsv(last), "keys.csv", "text/csv"); });
+    return () => { controller.abort(); clearTimeout(timer); gen++; };
+  },
+};
+
+// ── Post-quantum key exchange checker ──────────────────────────────────────
+// Says whether an SSH or TLS setup really uses a post-quantum (ML-KEM hybrid)
+// key exchange. Reads ssh -v / -vv, ssh -G, sshd -T and ssh -Q kex output,
+// ssh_config and sshd_config, nginx, Apache, HAProxy, Caddy, Traefik,
+// OpenSSL and Node TLS settings, and openssl s_client / curl -v / Chrome
+// DevTools handshake lines. Pasted text only; nothing is fetched.
+
+const PQ_SSH = /^(mlkem\d+(x25519|nistp\d+)-sha\d+|sntrup761x25519-sha512(@openssh\.com)?)$/i;
+const SSH_KEX_NAME = /^(mlkem|sntrup|curve25519|curve448|ecdh-sha2-|diffie-hellman-|ext-info-|kex-strict-|gss-)[a-z0-9@.-]*$/i;
+const SSH_META = /^(ext-info-[cs]|kex-strict-[cs]-v00@openssh\.com)$/i;
+const SSH_DEFAULT_KEX = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"];
+const SSH_FIX = "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256";
+
+// TLS group names as written by OpenSSL, Go/Traefik, Caddy and others.
+export function tlsGroup(name) {
+  const n = String(name).trim().replace(/^[?*]+/, "").toLowerCase().replace(/^curve(?=p\d)/, "").replace(/_/g, "");
+  if (!n) return null;
+  if (/^(x25519mlkem768|secp256r1mlkem768|secp384r1mlkem1024|p256mlkem768|p384mlkem1024|mlkem(512|768|1024)|curvesm2mlkem768)$/.test(n)) return { pq: true, name };
+  if (/kyber/.test(n)) return { pq: "draft", name };
+  if (/^(x25519|x448|prime256v1|secp256r1|p-?256|secp384r1|p-?384|secp521r1|p-?521|secp256k1|brainpoolp\d+r1(tls13)?|ffdhe\d+|sm2|curvesm2|secp224r1)$/.test(n)) return { pq: false, name };
+  return undefined;
+}
+const splitGroups = (v) => v.replace(/\s#.*$/, "").replace(/[;"'[\]]/g, " ").split(/[\s:,/]+/).filter((x) => x && !/^(default|auto)$/i.test(x));
+
+function openSshVersion(s) {
+  const m = /OpenSSH_(\d+)\.(\d+)/.exec(s);
+  return m ? Number(m[1]) + Number(m[2]) / 100 : null;
+}
+
+// OpenSSH-style pattern match: * is any run, ? is one character. Iterative, no RegExp.
+export function globMatch(pat, str) {
+  let p = 0, t = 0, star = -1, mark = 0;
+  while (t < str.length) {
+    if (p < pat.length && (pat[p] === "?" || pat[p] === str[t])) { p++; t++; }
+    else if (p < pat.length && pat[p] === "*") { star = p++; mark = t; }
+    else if (star !== -1) { p = star + 1; t = ++mark; }
+    else return false;
+  }
+  while (p < pat.length && pat[p] === "*") p++;
+  return p === pat.length;
+}
+
+// Evaluate one SSH KexAlgorithms value. side: "client" | "server".
+export function sshKexValue(value, side) {
+  const v = value.trim();
+  const op = /^[+\-^]/.test(v) ? v[0] : "";
+  const list = v.replace(/^[+\-^]/, "").split(",").map((x) => x.trim()).filter(Boolean);
+  let eff;
+  if (op === "+") eff = SSH_DEFAULT_KEX.concat(list.filter((x) => !SSH_DEFAULT_KEX.includes(x)));
+  else if (op === "^") eff = list.concat(SSH_DEFAULT_KEX.filter((x) => !list.includes(x)));
+  else if (op === "-") {
+    eff = SSH_DEFAULT_KEX.filter((x) => !list.some((pat) => globMatch(pat.toLowerCase(), x)));
+  } else eff = list;
+  const real = eff.filter((x) => !SSH_META.test(x));
+  const pq = real.filter((x) => PQ_SSH.test(x));
+  const first = real[0] || "";
+  const unknown = list.filter((x) => !SSH_KEX_NAME.test(x.replace(/\*/g, "")));
+  if (!pq.length) return { sev: "high", text: `No post-quantum algorithm is left (${op === "-" ? "the - list removes them" : "the list has none"}). Every session can be recorded now and decrypted later.`, fix: true, unknown };
+  if (side === "client" && !PQ_SSH.test(first)) return { sev: "high", text: `${first} comes first. The client picks its first algorithm that the server also has, so almost every server will agree on ${first}, which is not post-quantum. Put ${pq[0]} first.`, fix: true, unknown };
+  if (side === "server" && !PQ_SSH.test(first)) return { sev: "low", text: `Post-quantum ${pq.join(", ")} is offered. The client's order decides, but putting it first is clearer.`, fix: true, unknown };
+  const classic = real.filter((x) => !PQ_SSH.test(x));
+  return { sev: "ok", text: `${first} first${classic.length ? `; classic fallback (${classic.slice(0, 2).join(", ")}${classic.length > 2 ? ", …" : ""}) is still allowed for old ${side === "client" ? "servers" : "clients"}` : "; classic algorithms are refused"}.`, unknown };
+}
+
+function tlsGroupsFinding(value, where) {
+  const names = splitGroups(value);
+  const g = names.map((x) => ({ x, t: tlsGroup(x) }));
+  const pq = g.filter((y) => y.t && y.t.pq === true);
+  const draft = g.filter((y) => y.t && y.t.pq === "draft");
+  const unknown = g.filter((y) => y.t === undefined).map((y) => y.x);
+  const out = [];
+  if (!names.length) return [{ sev: "info", text: `${where} uses the TLS library default: post-quantum with OpenSSL 3.5+ (and BoringSSL, AWS-LC, Go 1.24+), classic with older libraries. Check the library version.` }];
+  if (draft.length) out.push({ sev: "medium", text: `${draft.map((y) => y.x).join(", ")} is the old draft Kyber group. Browsers removed it; use X25519MLKEM768.` });
+  if (!pq.length) out.push({ sev: "high", text: `${where} lists only classic groups (${names.slice(0, 4).join(", ")}${names.length > 4 ? ", …" : ""}). Every TLS connection uses classic key exchange, so traffic can be recorded now and decrypted later.` });
+  else if (g[0].t?.pq !== true) out.push({ sev: "low", text: `${pq[0].x} is listed, but ${g[0].x} comes first. Put the post-quantum group first so a server that uses its own order still picks it.` });
+  else out.push({ sev: "ok", text: `${pq[0].x} comes first.${g.length > pq.length ? " Classic groups stay as a fallback for old clients." : ""}` });
+  if (unknown.length) out.push({ sev: "info", text: `Not recognised: ${unknown.slice(0, 4).join(", ")}.` });
+  return out;
+}
+
+const KEY_FILE_TYPES = { ed25519: "Ed25519", ecdsa: "ECDSA (usually P-256)", rsa: "RSA", dsa: "DSA" };
+
+// Read the pasted text. Returns { findings, kinds, verdict }.
+export function checkPq(text) {
+  const lines = text.split(/\r?\n/);
+  const findings = [];
+  const kinds = new Set();
+  const push = (line, what, f, kind = "") => { findings.push({ line, what, ...f, k: kind }); if (kind) kinds.add(kind); };
+  const serverHints = /^\s*(permitrootlogin|passwordauthentication|hostkey|listenaddress|subsystem|usepam|authorizedkeysfile|kbdinteractiveauthentication|pubkeyauthentication)\b/im.test(text);
+  const clientHints = /^\s*(host|hostname|identityfile|user|forwardagent|proxyjump|identitiesonly|addkeystoagent|usekeychain)\b/im.test(text);
+  // ssh -vv proposals
+  let proposal = "";
+  const prop = { client: null, server: null };
+  let negotiated = null;
+  let remoteVer = null, localVer = null;
+  let qkex = [];
+  let block = "";
+  let traefik = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const l = raw.replace(/^\s*(debug\d:\s*)?/, "").trim();
+    const ln = i + 1;
+    if (!l) continue;
+    let m;
+    // ── SSH handshake output
+    if (/local client KEXINIT proposal/i.test(l)) { proposal = "client"; continue; }
+    if (/peer server KEXINIT proposal/i.test(l)) { proposal = "server"; continue; }
+    if ((m = /^KEX algorithms:\s*(\S+)/i.exec(l)) && proposal) { prop[proposal] = { line: ln, list: m[1].split(",") }; proposal = ""; continue; }
+    if ((m = /^kex: algorithm:\s*(\S+)/i.exec(l))) {
+      negotiated = m[1];
+      push(ln, `Negotiated SSH key exchange: ${m[1]}`, PQ_SSH.test(m[1]) ? { sev: "ok", text: "This SSH session used a post-quantum hybrid key exchange." } : { sev: "high", text: "This SSH session did not use post-quantum key exchange. It can be recorded now and decrypted later." }, "ssh-client");
+      continue;
+    }
+    if ((m = /^kex: host key algorithm:\s*(\S+)/i.exec(l))) {
+      const t = m[1].toLowerCase();
+      const weak = /ed25519|nistp256/.test(t) && !/mldsa/.test(t);
+      push(ln, `Server host key: ${m[1]}`, weak ? { sev: "low", text: "The server proves its identity with a 256-bit curve key. That does not expose recorded traffic, but plan to rotate host keys (P-384, RSA-3072+ or ML-DSA hybrid). Check it with the key & certificate checker." } : /mldsa/.test(t) ? { sev: "ok", text: "Post-quantum hybrid host key." } : { sev: "info", text: "Host key type, for authentication only." });
+      continue;
+    }
+    if ((m = /remote software version (\S+)/i.exec(l))) {
+      remoteVer = openSshVersion(m[1]);
+      if (remoteVer !== null) push(ln, `Server software: ${m[1]}`, remoteVer >= 9.09 ? { sev: "ok", text: "The server's OpenSSH (9.9+) supports mlkem768x25519-sha256." } : remoteVer >= 9 ? { sev: "medium", text: "The server's OpenSSH (9.0 to 9.8) has only sntrup761x25519-sha512. Update the server to 9.9+ for ML-KEM." } : remoteVer >= 8.05 ? { sev: "high", text: "The server's OpenSSH (8.5 to 8.9) has sntrup761x25519-sha512@openssh.com but not by default, and no ML-KEM. Update the server." } : { sev: "high", text: "The server's OpenSSH is older than 8.5 and has no post-quantum key exchange. Update the server." }, "ssh-server-version");
+      continue;
+    }
+    if ((m = /^(?:local version string SSH-2\.0-)?(OpenSSH_\d+\.\d+[A-Za-z0-9.]*)/i.exec(l)) && !/remote/i.test(l)) {
+      localVer = openSshVersion(m[1]);
+      if (localVer !== null) push(ln, `Client software: ${m[1]}`, localVer >= 9.09 ? { sev: "ok", text: "This client (OpenSSH 9.9+) supports mlkem768x25519-sha256." } : localVer >= 9 ? { sev: "medium", text: "This client (OpenSSH 9.0 to 9.8) has only sntrup761x25519-sha512. Update it for ML-KEM." } : { sev: "high", text: "This client is older than OpenSSH 9.0 and has no default post-quantum key exchange. Update it." }, "ssh-client-version");
+      continue;
+    }
+    if (/connection is not using a post-quantum key exchange/i.test(l)) { push(ln, "OpenSSH warning", { sev: "high", text: "ssh itself reports that this connection is not post-quantum." }, "ssh-client"); continue; }
+    // ── ssh -Q kex: a bare list of names
+    if (SSH_KEX_NAME.test(l) && !/\s/.test(l)) { qkex.push({ ln, name: l }); continue; }
+    // ── ssh_config / sshd_config / ssh -G / sshd -T
+    if ((m = /^(Host|Match)\s+(.+)$/i.exec(l))) { block = `${m[1]} ${m[2]}`; continue; }
+    if ((m = /^(?:KexAlgorithms|KeyExchange)(?:\s*=\s*|\s+)(\S+)/i.exec(l))) {
+      const lower = /^kexalgorithms /.test(l);
+      const side = serverHints && !clientHints ? "server" : "client";
+      const r = sshKexValue(m[1], side);
+      const guess = !serverHints && !clientHints && !lower && !block ? " (read as client config)" : "";
+      const where = lower ? (side === "server" ? "sshd -T" : "ssh -G (effective order)") : `${side === "server" ? "sshd_config" : "ssh_config"}${block ? ` (${block})` : ""}${guess}`;
+      push(ln, `${where}: KexAlgorithms ${m[1].length > 90 ? m[1].slice(0, 90) + "…" : m[1]}`, r, side === "server" ? "sshd" : "ssh-client");
+      if (r.unknown.length) push(ln, "Unknown names", { sev: "medium", text: `Not an SSH key exchange name: ${r.unknown.slice(0, 3).join(", ")}. An OpenSSH that does not know a name refuses the whole line.` });
+      continue;
+    }
+    if ((m = /^WarnWeakCrypto(?:\s*=\s*|\s+)(\S+)/i.exec(l))) {
+      if (/^(no|no-pq-kex)$/i.test(m[1])) push(ln, `WarnWeakCrypto ${m[1]}${block ? ` (${block})` : ""}`, { sev: block && !/^Host \*$/i.test(block) ? "low" : "medium", text: "This hides OpenSSH's warning about connections without post-quantum key exchange. Limit it to the few old hosts that need it." }, "ssh-client");
+      continue;
+    }
+    if ((m = /^HostKey\s+(\S+)/i.exec(l)) && serverHints) {
+      const t = /ssh_host_(\w+?)_key/.exec(m[1]);
+      const type = t ? KEY_FILE_TYPES[t[1]] : null;
+      if (type) push(ln, `Host key: ${m[1]}`, /Ed25519|P-256|DSA/.test(type) ? { sev: "low", text: `${type} host key. It is for authentication, not secrecy, but plan to rotate it (P-384, RSA-3072+ or ML-DSA hybrid).` } : { sev: "info", text: `${type} host key.` });
+      continue;
+    }
+    // ── TLS servers
+    if ((m = /^ssl_ecdh_curve\s+([^;#]+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[1], "nginx ssl_ecdh_curve")) push(ln, `nginx: ssl_ecdh_curve ${m[1].trim()}`, f, "nginx"); continue; }
+    if ((m = /^ssl_conf_command\s+(Groups|Curves)\s+([^;#]+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[2], "nginx ssl_conf_command")) push(ln, `nginx: ssl_conf_command ${m[1]} ${m[2].trim()}`, f, "nginx"); continue; }
+    if ((m = /^ssl_protocols\s+([^;#]+)/i.exec(l))) { kinds.add("nginx"); if (!/TLSv1\.3/i.test(m[1])) push(ln, `nginx: ssl_protocols ${m[1].trim()}`, { sev: "high", text: "TLS 1.3 is not enabled. Post-quantum key exchange needs TLS 1.3." }, "nginx"); continue; }
+    if ((m = /^SSLOpenSSLConfCmd\s+(Groups|Curves)\s+(\S+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[2], "Apache SSLOpenSSLConfCmd")) push(ln, `Apache: SSLOpenSSLConfCmd ${m[1]} ${m[2]}`, f, "apache"); continue; }
+    if ((m = /^SSLProtocol\s+(.+)$/i.exec(l))) {
+      kinds.add("apache");
+      const v = m[1];
+      const has13 = /(^|\s)\+?TLSv1\.3/i.test(v) || (/(^|\s)\+?all/i.test(v) && !/-TLSv1\.3/i.test(v));
+      if (!has13) push(ln, `Apache: SSLProtocol ${v}`, { sev: "high", text: "TLS 1.3 is not enabled. Post-quantum key exchange needs TLS 1.3." }, "apache");
+      continue;
+    }
+    if ((m = /^(ssl-default-bind-curves|ssl-default-server-curves)\s+(\S+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[2], `HAProxy ${m[1]}`)) push(ln, `HAProxy: ${m[1]} ${m[2]}`, f, "haproxy"); continue; }
+    if (/^bind\s/i.test(l) && (m = /\scurves\s+(\S+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[1], "HAProxy bind curves")) push(ln, `HAProxy: bind … curves ${m[1]}`, f, "haproxy"); continue; }
+    if (/ssl-max-ver\s+TLSv1\.[0-2]/i.test(l)) { push(ln, "HAProxy: ssl-max-ver below TLS 1.3", { sev: "high", text: "TLS 1.3 is switched off. Post-quantum key exchange needs TLS 1.3." }, "haproxy"); continue; }
+    if ((m = /^curves\s+([a-z0-9_]+(?: [a-z0-9_]+)*)\s*$/i.exec(l))) { for (const f of tlsGroupsFinding(m[1], "Caddy curves")) push(ln, `Caddy: curves ${m[1]}`, f.sev === "high" ? { ...f, text: f.text + " Remove the curves line to get Caddy's default, which is post-quantum since 2.10." } : f, "caddy"); continue; }
+    if ((m = /^protocols\s+(tls1\.\d)(?:\s+(tls1\.\d))?\s*$/i.exec(l))) { kinds.add("caddy"); if ((m[2] || "tls1.3") !== "tls1.3") push(ln, `Caddy: protocols ${m[1]} ${m[2]}`, { sev: "high", text: "TLS 1.3 is not allowed. Post-quantum key exchange needs TLS 1.3." }, "caddy"); continue; }
+    if ((m = /^curvePreferences\s*[:=]\s*(.*)$/i.exec(l))) {
+      let v = m[1].replace(/\s#.*$/, "").trim();
+      if (!v) { const items = []; for (let j = i + 1; j < lines.length && /^\s*-\s*\S/.test(lines[j]); j++) items.push(lines[j].replace(/^\s*-\s*/, "").replace(/\s#.*$/, "").trim()); v = items.join(","); }
+      for (const f of tlsGroupsFinding(v, "Traefik curvePreferences")) push(ln, `Traefik: curvePreferences ${v}`, f, "traefik");
+      traefik = true;
+      continue;
+    }
+    if ((m = /^maxVersion\s*[:=]\s*["']?(VersionTLS1[0-2])/i.exec(l))) { push(ln, `Traefik: maxVersion ${m[1]}`, { sev: "high", text: "TLS 1.3 is not allowed. Post-quantum key exchange needs TLS 1.3." }, "traefik"); continue; }
+    if ((m = /^(Groups|Curves)\s*=\s*(\S+)/i.exec(l))) { for (const f of tlsGroupsFinding(m[2], "OpenSSL Groups")) push(ln, `OpenSSL config: ${m[1]} = ${m[2]}`, f, "openssl"); continue; }
+    if ((m = /^MaxProtocol\s*=\s*(TLSv1(\.[0-2])?)\s*$/i.exec(l))) { push(ln, `OpenSSL config: MaxProtocol = ${m[1]}`, { sev: "high", text: "TLS 1.3 is switched off. Post-quantum key exchange needs TLS 1.3." }, "openssl"); continue; }
+    if ((m = /ecdhCurve\s*[:=]\s*['"]([^'"]+)['"]/.exec(l))) { for (const f of tlsGroupsFinding(m[1], "Node ecdhCurve")) push(ln, `Node: ecdhCurve ${m[1]}`, f, "node"); continue; }
+    // ── TLS handshake output
+    if ((m = /Negotiated TLS1\.3 group:\s*(\S+)/i.exec(l)) || (m = /^SSL connection using TLSv1\.3 \/ \S+ \/ (\S+)/i.exec(l.replace(/^\*\s*/, ""))) || (m = /using TLS 1\.3, ([A-Za-z0-9_]+), and /i.exec(l))) {
+      const t = tlsGroup(m[1]);
+      if (!t) { push(ln, `TLS handshake: ${m[1]}`, { sev: "info", text: "The key exchange group was not recognised here, so no verdict." }); continue; }
+      push(ln, `Negotiated TLS group: ${m[1]}`, t.pq === true ? { sev: "ok", text: "This TLS connection used post-quantum hybrid key exchange." } : { sev: "high", text: "This TLS connection used classic key exchange only. It can be recorded now and decrypted later." }, "tls-out");
+      continue;
+    }
+    if ((m = /^(?:Server|Peer) Temp Key:\s*([A-Za-z0-9_-]+)(?:,\s*([A-Za-z0-9_-]+))?/i.exec(l))) {
+      if (/^ECDH$/i.test(m[1]) && m[2]) m[1] = m[2];
+      const t = tlsGroup(m[1]);
+      if (t) push(ln, `Key exchange (s_client): ${m[1]}`, t.pq === true ? { sev: "ok", text: "Post-quantum hybrid key exchange." } : { sev: "high", text: "Classic key exchange only. With OpenSSL 3.5+, s_client prints the group as \"Negotiated TLS1.3 group\"; X25519MLKEM768 is the post-quantum one." }, "tls-out");
+      continue;
+    }
+    if ((m = /^(?:\*\s*)?SSL connection using (TLSv1(?:\.[0-2])?) /i.exec(l)) || (m = /^Protocol\s*:\s*(TLSv1(?:\.[0-2])?)\s*$/i.exec(l)) || (m = /using (TLS 1\.[0-2]),/i.exec(l))) { push(ln, `Protocol: ${m[1]}`, { sev: "high", text: "This connection used TLS 1.2 or older, which has no post-quantum key exchange." }, "tls-out"); continue; }
+  }
+  // ssh -vv: work out the result from both proposals.
+  if (prop.client) {
+    const c = prop.client.list.filter((x) => !SSH_META.test(x));
+    const s = prop.server ? prop.server.list : null;
+    const pick = s ? c.find((x) => s.includes(x)) : null;
+    const r = sshKexValue(c.join(","), "client");
+    push(prop.client.line, "Client offer (KEXINIT)", r, "ssh-client");
+    if (s) {
+      const spq = s.filter((x) => PQ_SSH.test(x));
+      push(prop.server.line, "Server offer (KEXINIT)", spq.length ? { sev: "ok", text: `The server offers ${spq.join(", ")}.` } : { sev: "high", text: "The server offers no post-quantum key exchange. Update its OpenSSH to 9.9+ or check its KexAlgorithms." }, "ssh-client");
+      if (pick && !negotiated) push(prop.client.line, `Result: ${pick}`, PQ_SSH.test(pick) ? { sev: "ok", text: "Both sides agree on a post-quantum algorithm." } : { sev: "high", text: "The two offers meet on a classic algorithm." }, "ssh-client");
+    }
+  }
+  // ssh -Q kex
+  if (qkex.length >= 3) {
+    const names = qkex.map((q) => q.name);
+    const ml = names.some((x) => /^mlkem/.test(x));
+    const sn = names.some((x) => /^sntrup/.test(x));
+    push(qkex[0].ln, `ssh -Q kex: ${names.length} algorithms`, ml ? { sev: "ok", text: "This OpenSSH supports mlkem768x25519-sha256 (9.9+). Whether it is used depends on the KexAlgorithms order: check ssh -G <host>." } : sn ? { sev: "medium", text: "Only sntrup761x25519-sha512 (OpenSSH 9.0 to 9.8). Update for ML-KEM." } : { sev: "high", text: "No post-quantum algorithm. Update OpenSSH to 9.9 or newer." }, "ssh-client-version");
+  } else if (qkex.length) for (const q of qkex) push(q.ln, `SSH algorithm: ${q.name}`, PQ_SSH.test(q.name) ? { sev: "ok", text: "Post-quantum hybrid." } : { sev: "info", text: "Classic algorithm." });
+  if (traefik) kinds.add("traefik");
+  findings.sort((a, b) => a.line - b.line);
+  return { findings, kinds };
+}
+
+// Lines to add for each kind of setup found.
+export function pqFixes(kinds, findings) {
+  const out = [];
+  const need = (k) => kinds.has(k) && findings.some((f) => f.k === k && f.sev !== "ok" && f.sev !== "info");
+  const add = (k, title, lines) => { if (need(k)) out.push(`# ${title}\n${lines}`); };
+  add("ssh-client", "~/.ssh/config: put this before any other Host block (OpenSSH 9.9+; on 10.0+ simply deleting your own KexAlgorithms line also gives the ML-KEM default)", `Host *\n    ${SSH_FIX}\n# Leave out curve25519-sha256 to refuse servers without post-quantum key exchange.\n# Check: ssh -G example.com | grep kexalgorithms   and   ssh -v example.com 2>&1 | grep "kex: algorithm"`);
+  add("ssh-client-version", "This SSH client is too old for ML-KEM", "# Update OpenSSH to 9.9 or newer (ssh -V), then check: ssh -Q kex | grep mlkem\n# Until then, do not add mlkem768x25519-sha256 to KexAlgorithms: an older ssh refuses unknown names.");
+  add("ssh-server-version", "The SSH server is too old for ML-KEM", "# Update the server's OpenSSH to 9.9 or newer (sshd -V or the 'remote software version' line).\n# OpenSSH 10.0+ uses mlkem768x25519-sha256 by default.");
+  add("sshd", "/etc/ssh/sshd_config (OpenSSH 9.9+), then sshd -t and reload", `${SSH_FIX}\n# Check: sshd -T | grep kexalgorithms`);
+  add("nginx", "nginx, in the http or server block (built with OpenSSL 3.5+; check with nginx -V)", "ssl_protocols TLSv1.2 TLSv1.3;\nssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;");
+  add("apache", "Apache httpd virtual host (mod_ssl with OpenSSL 3.5+; check with openssl version)", "SSLProtocol -all +TLSv1.2 +TLSv1.3\nSSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1:secp384r1");
+  add("haproxy", "HAProxy global section (OpenSSL 3.5+ or AWS-LC; check with haproxy -vv)", "global\n    ssl-default-bind-options ssl-min-ver TLSv1.2\n    ssl-default-bind-curves X25519MLKEM768:X25519:P-256:P-384");
+  add("caddy", "Caddyfile (or remove the curves line: Caddy 2.10+ is post-quantum by default)", "example.com {\n    tls {\n        curves x25519mlkem768 x25519 secp256r1 secp384r1\n    }\n}");
+  add("traefik", "Traefik dynamic configuration (a build with Go 1.24+)", "tls:\n  options:\n    default:\n      curvePreferences:\n        - X25519MLKEM768\n        - X25519\n        - CurveP256\n        - CurveP384");
+  add("openssl", "openssl.cnf (OpenSSL 3.5+, whose default already prefers X25519MLKEM768: removing your Groups line also works)", "openssl_conf = openssl_init\n\n[openssl_init]\nssl_conf = ssl_sect\n\n[ssl_sect]\nsystem_default = system_default_sect\n\n[system_default_sect]\nGroups = X25519MLKEM768:X25519:P-256:P-384");
+  add("node", "Node.js tls / https server options (Node built with OpenSSL 3.5+; check process.versions.openssl)", "ecdhCurve: 'X25519MLKEM768:X25519:P-256'");
+  add("tls-out", "Server side: turn on X25519MLKEM768 in the TLS server (see the lines for your server)", "# nginx:  ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;\n# Apache: SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:prime256v1\n# Caddy 2.10+ and Go 1.24+ servers do it by default");
+  return out.join("\n\n");
+}
+
+const PQ_SAMPLE = `# ~/.ssh/config on a laptop
+Host *
+    KexAlgorithms ecdh-sha2-nistp256,mlkem768x25519-sha256,curve25519-sha256
+    WarnWeakCrypto no
+
+# ssh -v git.example.com (excerpt)
+debug1: OpenSSH_10.0p2, OpenSSL 3.5.9 29 Sep 2026
+debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1
+debug1: kex: algorithm: ecdh-sha2-nistp256
+debug1: kex: host key algorithm: ssh-ed25519
+
+# /etc/nginx/conf.d/site.conf
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_ecdh_curve X25519:prime256v1:secp384r1;
+
+# curl -v https://api.example.com (excerpt)
+* SSL connection using TLSv1.3 / TLS_AES_128_GCM_SHA256 / X25519MLKEM768 / id-ecPublicKey
+`;
+
+const pqcheck = {
+  id: "pqcheck",
+  name: "Post-quantum key exchange checker",
+  desc: "Check that your SSH and TLS setup really uses ML-KEM post-quantum key exchange, and get the fix.",
+  category: "Developer",
+  icon: "pq",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Config or handshake output",
+        tools: `<button type="button" class="button small quiet" id="pqcheck-sample">Try a sample</button>${clearButton("pqcheck-input")}`,
+        body: `<label class="sr-only" for="pqcheck-input">SSH or TLS configuration, or handshake output</label><textarea id="pqcheck-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="Paste ssh -v, ssh -G host, sshd -T or ssh -Q kex output, ssh_config or sshd_config, nginx / Apache / HAProxy / Caddy / Traefik / openssl.cnf TLS settings, or openssl s_client / curl -v output. You can paste several at once."></textarea><div class="field"><label for="pqcheck-file">Or open a config file</label><input id="pqcheck-file" type="file" accept=".conf,.cfg,.cnf,.config,.txt,.yml,.yaml,.toml,text/plain"><span class="hint">Read on this device only. Nothing is sent to your servers or to anyone else.</span></div>`,
+        foot: `<p id="pqcheck-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Findings",
+        tools: copyButton("pqcheck-fix", "Copy fix lines"),
+        body: `<div class="table-scroll"><table class="data-table pq-table"><caption class="sr-only">Key exchange findings by line</caption><thead><tr><th scope="col">Line</th><th scope="col">What was found</th><th scope="col">Finding</th></tr></thead><tbody id="pqcheck-table"><tr><td colspan="3">Paste a config or handshake output to check it.</td></tr></tbody></table></div><div class="field"><label for="pqcheck-fix">Lines to fix it</label><textarea id="pqcheck-fix" class="mono code" readonly spellcheck="false"></textarea><span class="hint">Test on one host first and keep a session open while you reload. Post-quantum key exchange protects recorded traffic; for the keys that prove identity, use the key & certificate checker.</span></div>`,
+      }),
+    );
+    const input = $(root, "#pqcheck-input");
+    const summary = $(root, "#pqcheck-summary");
+    const body = $(root, "#pqcheck-table");
+    const fix = $(root, "#pqcheck-fix");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    function run() {
+      const text = input.value;
+      fix.value = "";
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; body.innerHTML = `<tr><td colspan="3">Paste a config or handshake output to check it.</td></tr>`; return; }
+      let r;
+      try { r = checkPq(text.length > 2000000 ? text.slice(0, 2000000) : text); } catch (e) { r = { findings: [], kinds: new Set() }; }
+      if (!r.findings.length) {
+        summary.dataset.state = "error";
+        summary.textContent = "No SSH or TLS key exchange settings found. Paste ssh -v output, ssh -G output, an ssh or sshd config, or your web server's TLS settings.";
+        body.innerHTML = `<tr><td colspan="3">Nothing to check.</td></tr>`;
+        return;
+      }
+      body.innerHTML = r.findings.map((f) => `<tr data-sev="${f.sev}"><td><button type="button" class="button small quiet gha-line" data-line="${f.line}" aria-label="Go to line ${f.line}">${f.line}</button></td><th scope="row"><span class="mono pq-what">${esc(f.what)}</span></th><td><span class="hc-sev" data-sev="${f.sev}">${f.sev === "ok" ? "OK" : f.sev === "info" ? "Info" : SEV_LABEL[f.sev]}</span> ${esc(f.text)}</td></tr>`).join("");
+      fix.value = pqFixes(r.kinds, r.findings);
+      const n = (s) => r.findings.filter((f) => f.sev === s).length;
+      const sshNeg = r.findings.filter((f) => /^Negotiated SSH/.test(f.what));
+      const tlsNeg = r.findings.filter((f) => /^Negotiated TLS/.test(f.what));
+      const neg = [...sshNeg.map((f) => `SSH session ${f.sev === "ok" ? "post-quantum" : "NOT post-quantum"}`), ...tlsNeg.map((f) => `TLS connection ${f.sev === "ok" ? "post-quantum" : "NOT post-quantum"}`)];
+      summary.dataset.state = n("high") ? "error" : "ok";
+      summary.textContent = `${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}: ${n("high")} high, ${n("medium")} medium, ${n("low")} low, ${n("ok")} OK.${neg.length ? " " + neg.join("; ") + "." : ""}${fix.value ? " Fix lines are below the table." : ""}`;
+    }
+    on(body, "click", (e) => {
+      const b = e.target.closest("[data-line]");
+      if (!b) return;
+      const line = Number(b.dataset.line);
+      const rows = input.value.split("\n");
+      const start = rows.slice(0, line - 1).reduce((n, x) => n + x.length + 1, 0);
+      input.focus();
+      input.setSelectionRange(start, start + (rows[line - 1] || "").length);
+      const lh = parseFloat(getComputedStyle(input).lineHeight) || 20;
+      input.scrollTop = Math.max(0, (line - 3) * lh);
+    });
+    let timer = 0;
+    on(input, "input", () => { clearTimeout(timer); timer = setTimeout(run, 150); });
+    on($(root, "#pqcheck-sample"), "click", () => { input.value = PQ_SAMPLE; run(); });
+    on($(root, "#pqcheck-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      if (file.size > 2 * 1048576) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a config file under 2 MB.`; return; }
+      try { input.value = await file.text(); run(); } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+    });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck, agentperms, dmarc, keycheck, pqcheck];

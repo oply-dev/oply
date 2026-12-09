@@ -176,6 +176,66 @@ t('agentperms', async p => {
   await fill(p, 'agentperms-input', '{"permissions": {"allow": ["Bash(ls)",]'); await p.waitForTimeout(400); has(await txt(p, 'agentperms-summary'), 'not valid JSON');
   await fill(p, 'agentperms-input', '{"theme": "dark"}'); await p.waitForTimeout(400); has(await txt(p, 'agentperms-summary'), 'No Claude Code settings found');
   await click(p, 'agentperms-sample'); await p.waitForTimeout(200); const ss = await txt(p, 'agentperms-summary'); has(ss, '9 allow, 1 ask, 0 deny'); has(ss, '5 high'); has(ss, '3 plain-text secrets'); });
+t('keycheck', async p => {
+  await click(p, 'keycheck-sample'); await p.waitForFunction(() => /keys:/.test(document.querySelector('#keycheck-summary').textContent));
+  has(await txt(p, 'keycheck-summary'), '10 keys: 6 to replace, 1 weak stopgap, 2 stopgap, 1 post-quantum.');
+  const table = await p.locator('#keycheck-table').innerText();
+  // fingerprints as printed by ssh-keygen -lf, openssl x509 -fingerprint -sha256 and gpg --fingerprint
+  for (const x of ['SHA256:SJA6GK0WfRCALpyWGfB2252W55BpSKV3qU3BR5KBB+M', 'SHA256:N3vegN6kkcGEFcD/TWaeT9tzA0PWpxDsJ40rx+zQ8og', 'AF:02:E4:39:D3:80:3D:FC', 'FD15 608D B41A 7A2A 7CEB F210 4A27 AD22 AAB8 C773', 'A36B 9EB4 27F3 64CF C0B2 F15F E4AD 64AB 06CB 69AF', 'RSA 2048', 'ECDSA P-384', 'ML-DSA-65', 'Chrome intends to stop trusting P-256 CA keys', 'app.example.com, www.example.com', 'security key']) has(table, x, 'table');
+  has(await p.locator('#keycheck-advice').innerText(), 'ssh-keygen -t ecdsa -b 384');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'keycheck-csv')]); const f = '/tmp/keys.csv'; await d.saveAs(f); const csv = fs.readFileSync(f, 'utf8').trim().split('\n'); eq(csv.length, 11, 'csv rows'); has(csv[0], 'fingerprint');
+  // files: an SSH user certificate signed by a P-256 CA, an RSA-3072 PGP key, known_hosts and a DER certificate
+  await p.setInputFiles('#keycheck-file', ['ed-cert.pub', 'pgp-rsa.asc', 'known_hosts', 'leaf.der'].map(n => path.join(FX, 'keycheck', n)));
+  await p.waitForFunction(() => /5 keys/.test(document.querySelector('#keycheck-summary').textContent));
+  const t2 = await p.locator('#keycheck-table').innerText();
+  for (const x of ['SSH user certificate', 'signed by a ECDSA P-256 CA key', 'B54B 1414 66DD 6036 CCB6 6073 2A49 DC6B 83DB 9BE6', 'RSA 3072', 'SSH host key (known_hosts)', 'hashed host name', 'SHA256:XqJ9XbJZxas/6uTSLnaSidkJhULq6DP5fSKJDqaYoCE', 'ECDSA P-521', 'SSH CA (known_hosts)', '37:70:05:4C:54:48:1B:EB']) has(t2, x, 'files');
+  // a private key made now: recognised and warned about
+  const crypto = require('crypto');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 3072 }).publicKey;
+  await fill(p, 'keycheck-input', privateKey.export({ type: 'pkcs8', format: 'pem' }) + '\n' + rsa.export({ type: 'spki', format: 'pem' }) + rsa.export({ type: 'pkcs1', format: 'pem' }));
+  await p.waitForFunction(() => /3 keys/.test(document.querySelector('#keycheck-summary').textContent));
+  const s3 = await txt(p, 'keycheck-summary'); has(s3, '1 private key pasted'); has(s3, '1 to replace, 0 weak stopgap, 2 stopgap');
+  has(await p.locator('#keycheck-table').innerText(), 'This is a private key');
+  // JWKS with an RFC 7638 thumbprint
+  const jwk = publicKey.export({ format: 'jwk' }); jwk.kid = 'k1';
+  const thumb = crypto.createHash('sha256').update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest('base64url');
+  const okp = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  await fill(p, 'keycheck-input', JSON.stringify({ keys: [jwk, rsa.export({ format: 'jwk' }), okp] }));
+  await p.waitForFunction(() => /JWK/.test(document.querySelector('#keycheck-table').textContent));
+  const t4 = await p.locator('#keycheck-table').innerText(); has(t4, thumb, 'thumbprint'); has(t4, 'JWK private key'); has(t4, 'RSA 3072');
+  // broken and hostile input
+  await fill(p, 'keycheck-input', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIGIG <img src=x onerror=alert(1)>'); await p.waitForTimeout(500); has(await txt(p, 'keycheck-summary'), 'could not be read');
+  const ed = fs.readFileSync(path.join(FX, 'keycheck', 'ed-cert.pub'), 'utf8').trim().split(' ').slice(0, 2).join(' ');
+  await fill(p, 'keycheck-input', ed + ' <img src=x onerror=alert(1)>'); await p.waitForTimeout(500); eq(await p.locator('#keycheck-table img').count(), 0, 'html escaped'); has(await p.locator('#keycheck-table').innerText(), '<img src=x');
+  await fill(p, 'keycheck-input', 'hello world'); await p.waitForTimeout(500); has(await txt(p, 'keycheck-summary'), 'No keys or certificates found');
+  await fill(p, 'keycheck-input', '-----BEGIN CERTIFICATE-----\nMIIBzzCCAXWgAwIBAgIU\n-----END CERTIFICATE-----'); await p.waitForTimeout(500); has(await txt(p, 'keycheck-summary'), 'could not be read');
+  await fill(p, 'keycheck-input', 'pub   ed25519/4A27AD22AAB8C773 2026-12-09 [SC]\nsub   cv25519/E4AD64AB06CB69AF 2026-12-09 [E]\npub   rsa4096/0123456789ABCDEF 2020-01-01 [SC]\n256 SHA256:N3vegN6kkcGEFcD/TWaeT9tzA0PWpxDsJ40rx+zQ8og ci (ECDSA)'); await p.waitForTimeout(500);
+  has(await txt(p, 'keycheck-summary'), '4 keys: 3 to replace, 0 weak stopgap, 1 stopgap');
+  // known_hosts with a port, RFC 4716 export, ssh-add -l certificate line, 0x key ids
+  const kh = fs.readFileSync(path.join(FX, 'keycheck', 'known_hosts'), 'utf8').split('\n')[0].split(' ').slice(1).join(' ');
+  await fill(p, 'keycheck-input', '[git.example.com]:2222 ' + kh + '\n' + fs.readFileSync(path.join(FX, 'keycheck', 'p384-rfc4716.pub'), 'utf8') + '256 SHA256:N3vegN6kkcGEFcD/TWaeT9tzA0PWpxDsJ40rx+zQ8og ci (ECDSA-CERT)\npub   rsa2048/0x0123456789ABCDEF 2020-01-01 [SC]');
+  await p.waitForFunction(() => /RFC 4716/.test(document.querySelector('#keycheck-table').textContent));
+  has(await txt(p, 'keycheck-summary'), '4 keys');
+  const t5 = await p.locator('#keycheck-table').innerText(); for (const x of ['[git.example.com]:2222', 'RFC 4716', 'SHA256:/3J6SnFwTUV0hA9ffPeVJ8Vdw74J1EHtzp3GwAKw5hc', 'RSA 2048']) has(t5, x, 'formats'); });
+t('pqcheck', async p => {
+  await click(p, 'pqcheck-sample'); await p.waitForTimeout(300);
+  const s = await txt(p, 'pqcheck-summary'); has(s, '8 findings: 3 high, 2 medium, 1 low, 2 OK.'); has(s, 'SSH session NOT post-quantum; TLS connection post-quantum');
+  const table = await p.locator('#pqcheck-table').innerText(); for (const x of ['ecdh-sha2-nistp256 comes first', 'hides OpenSSH', 'only sntrup761x25519-sha512', 'lists only classic groups']) has(table, x, 'table');
+  const fix = await p.inputValue('#pqcheck-fix'); has(fix, 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256'); has(fix, 'ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;');
+  await p.click('#pqcheck-table [data-line="14"]'); const sel = await p.locator('#pqcheck-input').evaluate(e => e.value.slice(e.selectionStart, e.selectionEnd)); has(sel, 'ssl_ecdh_curve', 'line jump');
+  const run = async (text) => { await fill(p, 'pqcheck-input', text); await p.waitForTimeout(350); return { s: await txt(p, 'pqcheck-summary'), t: await p.locator('#pqcheck-table').innerText(), f: await p.inputValue('#pqcheck-fix') }; };
+  let r = await run('hostname git.example.com\nkexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\nuser git'); has(r.s, '0 high'); has(r.t, 'ssh -G (effective order)'); eq(r.f, '', 'no fix needed');
+  r = await run('PermitRootLogin no\nKexAlgorithms -mlkem*,sntrup*\nHostKey /etc/ssh/ssh_host_ed25519_key'); has(r.t, 'No post-quantum algorithm is left'); has(r.t, 'Ed25519 host key'); has(r.f, 'sshd_config');
+  r = await run('debug2: local client KEXINIT proposal\ndebug2: KEX algorithms: mlkem768x25519-sha256,curve25519-sha256,ext-info-c\ndebug2: peer server KEXINIT proposal\ndebug2: KEX algorithms: curve25519-sha256,ecdh-sha2-nistp256'); has(r.t, 'offers no post-quantum'); has(r.t, 'Result: curve25519-sha256');
+  r = await run('SSLProtocol -all +TLSv1.2\nSSLOpenSSLConfCmd Groups X25519MLKEM768:X25519'); has(r.s, '1 high'); has(r.t, 'TLS 1.3 is not enabled'); has(r.t, 'X25519MLKEM768 comes first'); has(r.f, 'SSLOpenSSLConfCmd Groups X25519MLKEM768');
+  r = await run('example.com {\n  tls {\n    curves x25519 secp256r1\n  }\n}'); has(r.t, 'Remove the curves line'); has(r.f, 'curves x25519mlkem768');
+  r = await run('tls:\n  options:\n    default:\n      curvePreferences:\n        - CurveP256\n        - X25519MLKEM768'); has(r.t, 'X25519MLKEM768 is listed, but CurveP256 comes first');
+  r = await run('curve25519-sha256\ncurve25519-sha256@libssh.org\necdh-sha2-nistp256\nmlkem768x25519-sha256\nsntrup761x25519-sha512'); has(r.t, 'supports mlkem768x25519-sha256');
+  r = await run('Negotiated TLS1.3 group: X25519\nProtocol: TLSv1.3'); has(r.s, 'TLS connection NOT post-quantum');
+  r = await run('ssl_ecdh_curve X25519Kyber768Draft00:X25519;'); has(r.t, 'old draft Kyber group');
+  r = await run('KexAlgorithms <img src=x onerror=alert(1)>'); eq(await p.locator('#pqcheck-table img').count(), 0, 'html escaped');
+  r = await run('hello world'); has(r.s, 'No SSH or TLS key exchange settings found'); });
 t('dmarc', async p => {
   await click(p, 'dmarc-sample'); await p.waitForTimeout(400);
   const s = await txt(p, 'dmarc-summary'); has(s, '1 report, 4 sources, 1,601 messages'); has(s, '78% passed'); has(s, '340 not aligned, 12 failed');

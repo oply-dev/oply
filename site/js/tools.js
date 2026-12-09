@@ -58,6 +58,7 @@ export const TOOLS = [
   t("aicrawlers", "AI crawler robots.txt checker", "See which AI training, AI search and user-request crawlers your robots.txt lets in.", "Developer", "bot", "more", "robots.txt gptbot claudebot oai-searchbot perplexitybot google-extended ai bots block training seo llm"),
   t("actionscheck", "GitHub Actions workflow checker", "Find script injection, unpinned actions and risky triggers in a GitHub Actions workflow.", "Developer", "ci", "more", "github actions workflow yaml ci pull_request_target pin sha permissions github_token script injection zizmor actionlint supply chain"),
   t("dmarc", "DMARC report viewer", "Open a DMARC aggregate report (.xml, .gz or .zip) and see who sends mail as your domain.", "Developer", "@✓", "more", "dmarc rua aggregate report xml spf dkim alignment email deliverability spoofing outlook gmail yahoo p=none quarantine reject"),
+  t("pqcheck", "Post-quantum key exchange checker", "Check that your SSH and TLS setup really uses ML-KEM post-quantum key exchange, and get the fix.", "Developer", "pq", "more", "post-quantum pqc ml-kem mlkem768x25519 x25519mlkem768 kyber ssh kexalgorithms sshd_config ssh_config nginx ssl_ecdh_curve apache haproxy caddy traefik openssl tls 1.3 harvest now decrypt later quantum"),
 
   // Privacy
   t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),
@@ -70,6 +71,7 @@ export const TOOLS = [
   t("mcpcheck", "MCP config checker", "Check an MCP config for plaintext secrets, unpinned packages and risky servers.", "Privacy", "mcp", "more", "mcp.json claude desktop cursor vscode agent server token secret npx uvx supply chain audit lint"),
   t("harclean", "HAR file sanitizer", "Remove cookies, tokens and passwords from a HAR file before you send it to support.", "Privacy", "har", "more", "har network log devtools export cookies bearer token jwt session redact scrub sanitize support"),
   t("agentperms", "Claude Code permissions checker", "Find secrets saved by “don't ask again” and risky allow rules in Claude Code settings.", "Privacy", "cc", "more", "claude code settings.local.json settings.json permissions allow deny bash dont ask again secret token leak agent coding agent allowedtools"),
+  t("keycheck", "Key & certificate checker", "Find SSH, PGP and TLS keys on P-256, Ed25519 or other algorithms you should replace now.", "Privacy", "key", "more", "ssh key pgp gpg certificate x509 pem jwk jwks p-256 ed25519 curve25519 rsa ecdsa p-384 ml-dsa post-quantum quantum fingerprint authorized_keys known_hosts nsa advisory weak key audit"),
 
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),
