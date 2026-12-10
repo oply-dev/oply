@@ -236,6 +236,80 @@ t('pqcheck', async p => {
   r = await run('ssl_ecdh_curve X25519Kyber768Draft00:X25519;'); has(r.t, 'old draft Kyber group');
   r = await run('KexAlgorithms <img src=x onerror=alert(1)>'); eq(await p.locator('#pqcheck-table img').count(), 0, 'html escaped');
   r = await run('hello world'); has(r.s, 'No SSH or TLS key exchange settings found'); });
+t('tfsecrets', async p => {
+  await click(p, 'tfsecrets-sample'); await p.waitForFunction(() => /secrets? in/.test(document.querySelector('#tfsecrets-summary').textContent));
+  has(await txt(p, 'tfsecrets-summary'), 'State file (format 4): 9 secrets in 8 resources and 3 outputs (9 high, 0 medium).');
+  const table = await p.locator('#tfsecrets-table').innerText();
+  for (const x of ['aws_iam_access_key.ci', 'AWS secret access key', 'SES SMTP password', 'also in aws_db_instance.main password, output.db_url, output.admin_password', 'GitHub Actions secret', 'ghp_••••', 'module.app.kubernetes_secret_v1.api', 'data.API_TOKEN', 'sk_live_••••', 'read by a data source', 'output not marked sensitive']) has(table, x, 'table');
+  for (const x of ['q7#Vt9!mZp2wLx4R', 'EXAMPLEKEY', 'NotARealToken', 'n0t-r34l']) if (table.includes(x)) throw new Error('secret shown unmasked: ' + x);
+  if (table.includes('aws_s3_bucket.logs')) throw new Error('bucket without secrets listed');
+  has(await p.locator('#tfsecrets-overview').innerText(), '1.14.2');
+  const list = await p.inputValue('#tfsecrets-list'); has(list, '# Secrets to rotate'); has(list, '- [ ] **High**: tls_private_key.deploy › private_key_pem: Private key'); has(list, 'serial 42');
+  if (list.includes('q7#Vt9!mZp2wLx4R')) throw new Error('secret in rotation list');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'tfsecrets-csv')]); const f = '/tmp/tf.csv'; await d.saveAs(f); const csv = fs.readFileSync(f, 'utf8').trim().split('\n'); eq(csv.length, 10, 'csv rows'); has(csv[0], 'severity,address,attribute');
+  // a saved plan from terraform show -json: planned values, sensitive marks, a variable and a literal provider key
+  const akid = 'AKIA' + 'EXAMPLE7NOTREAL2';
+  const plan = { format_version: '1.2', terraform_version: '1.14.2',
+    variables: { db_password: { value: 'Pl4n-Var-Secret-99' }, region: { value: 'eu-west-1' } },
+    planned_values: { outputs: { conn: { sensitive: false, value: 'mysql://root:Hunter2Hunter2@db.example:3306/x' } }, root_module: { resources: [
+      { address: 'aws_db_instance.a', mode: 'managed', type: 'aws_db_instance', name: 'a', values: { password: 'Pl4n-Var-Secret-99', engine: 'mysql' }, sensitive_values: { password: true } },
+      { address: 'aws_lambda_function.f', mode: 'managed', type: 'aws_lambda_function', name: 'f', values: { environment: [{ variables: { API_KEY: 'live-key-0987654321abcdef', MODE: 'prod' } }] }, sensitive_values: {} } ],
+      child_modules: [{ address: 'module.net', resources: [{ address: 'module.net.random_string.s', mode: 'managed', type: 'random_string', name: 's', values: { result: 'abcDEF123456' }, sensitive_values: {} }] }] } },
+    resource_changes: [{ address: 'aws_db_instance.a', mode: 'managed', type: 'aws_db_instance', change: { actions: ['create'], before: null, after: { password: 'Pl4n-Var-Secret-99' }, after_sensitive: { password: true } } }],
+    configuration: { provider_config: { aws: { name: 'aws', expressions: { access_key: { constant_value: akid }, region: { constant_value: 'eu-west-1' } } } } } };
+  await fill(p, 'tfsecrets-input', JSON.stringify(plan)); await p.waitForTimeout(400);
+  const s2 = await txt(p, 'tfsecrets-summary'); has(s2, 'Plan (terraform show -json): 5 secrets');
+  const t2 = await p.locator('#tfsecrets-table').innerText();
+  for (const x of ['aws_db_instance.a', 'also in var.db_password', 'output.conn', 'Password in a connection URL', 'environment[0].variables.API_KEY', 'module.net.random_string.s', 'configuration', 'AWS access key', 'written as a literal']) has(t2, x, 'plan');
+  if (/eu-west-1|MODE/.test(t2)) throw new Error('non-secret listed');
+  // the old format 3
+  await fill(p, 'tfsecrets-input', JSON.stringify({ version: 3, terraform_version: '0.11.14', serial: 7, modules: [{ path: ['root', 'db'], outputs: {}, resources: { 'aws_db_instance.old': { type: 'aws_db_instance', primary: { id: 'old', attributes: { password: 'Legacy-Pass-2019', engine: 'postgres' } } } } }] })); await p.waitForTimeout(400);
+  has(await txt(p, 'tfsecrets-summary'), 'format 3'); has(await p.locator('#tfsecrets-table').innerText(), 'module.db.aws_db_instance.old');
+  await fill(p, 'tfsecrets-input', JSON.stringify({ version: 4, serial: 1, resources: [{ mode: 'managed', type: 'aws_s3_bucket', name: 'b', instances: [{ attributes: { bucket: 'b', arn: 'arn:aws:s3:::b', password_length: '16' } }] }], outputs: {} })); await p.waitForTimeout(400);
+  has(await p.locator('#tfsecrets-table').innerText(), 'No secrets recognised'); eq(await p.locator('#tfsecrets-csv').isDisabled(), true, 'csv off');
+  await fill(p, 'tfsecrets-input', JSON.stringify({ version: 4, resources: [{ mode: 'managed', type: 'random_password', name: '<img src=x onerror=alert(1)>', instances: [{ attributes: { result: 'xss-test-value-1' }, sensitive_attributes: [[{ type: 'get_attr', value: 'result' }]] }] }] })); await p.waitForTimeout(400);
+  eq(await p.locator('#tfsecrets-table img').count(), 0, 'html escaped'); has(await p.locator('#tfsecrets-table').innerText(), '<img src=x');
+  // output names, name/value pairs, anchored rules, sensitive-only rules, encrypted state
+  await fill(p, 'tfsecrets-input', JSON.stringify({ version: 4, serial: 3, outputs: { db_password: { value: 'Out-Plain-Pass-1', type: 'string' } }, resources: [
+    { mode: 'managed', type: 'aws_ecs_task_definition', name: 't', instances: [{ attributes: { container_definitions: JSON.stringify([{ name: 'app', environment: [{ name: 'DB_PASSWORD', value: 'Ecs-Env-Pass-22' }, { name: 'LOG_LEVEL', value: 'debug-verbose' }], secrets: [{ name: 'API', valueFrom: 'arn:aws:ssm:eu-west-1:1:parameter/api' }] }]) } }] },
+    { mode: 'managed', type: 'vault_approle_auth_backend_role', name: 'r', instances: [{ attributes: { token_ttl: '3600s-long', token_policies: ['default-policy'], role_name: 'ci-role-name' } }] },
+    { mode: 'managed', type: 'aws_ssm_parameter', name: 'p', instances: [{ attributes: { type: 'String', value: 'plain-config-value', insecure_value: 'shown-on-purpose' } }] } ] })); await p.waitForTimeout(400);
+  const t6 = await p.locator('#tfsecrets-table').innerText(); has(await txt(p, 'tfsecrets-summary'), '3 secrets in 3 resources and 1 output (0 high, 3 medium)'); has(t6, 'output.db_password'); has(t6, 'DB_PASSWORD');
+  for (const x of ['vault_approle', 'insecure_value', 'LOG_LEVEL', 'valueFrom']) if (t6.includes(x)) throw new Error('not a secret listed: ' + x);
+  await fill(p, 'tfsecrets-input', JSON.stringify({ serial: 2, lineage: 'x', meta: { 'key_provider.pbkdf2.k': 'e30=' }, encrypted_data: 'abc', encryption_version: 'v0' })); await p.waitForTimeout(400); has(await txt(p, 'tfsecrets-summary'), 'encrypted');
+  await fill(p, 'tfsecrets-input', 'hello'); await p.waitForTimeout(400); has(await txt(p, 'tfsecrets-summary'), 'This is not JSON');
+  await fill(p, 'tfsecrets-input', '{"a":1}'); await p.waitForTimeout(400); has(await txt(p, 'tfsecrets-summary'), 'not a Terraform state'); });
+t('trackleak', async p => {
+  await click(p, 'trackleak-sample'); await p.waitForFunction(() => /findings? sent to|Nothing personal/.test(document.querySelector('#trackleak-summary').textContent));
+  has(await txt(p, 'trackleak-summary'), '8 requests, 6 to 6 other sites. 5 findings sent to LinkedIn Insight Tag, Datadog, Meta Pixel, Google Analytics.');
+  const table = await p.locator('#trackleak-table').innerText();
+  for (const x of ['px.ads.linkedin.com/wa/', 'request body › base64 › gzip › JSON element.domAttributes.data-file-details-name', 'SHA-256 hash', 'URL parameter ud[em]', 'URL parameter ep.file_name', 'alex@example.org', 'Datadog']) has(table, x, 'table');
+  const parties = await p.locator('#trackleak-parties').innerText(); for (const x of ['HubSpot (marketing)', 'licdn.com', 'Meta Pixel (ads)']) has(parties, x, 'parties');
+  if (parties.includes('files.example.com')) throw new Error('first party listed as third party');
+  has(await p.locator('#trackleak-auto').innerText(), 'example.com');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'trackleak-csv')]); const f = '/tmp/leaks.csv'; await d.saveAs(f); const csv = fs.readFileSync(f, 'utf8').trim().split('\n'); eq(csv.length, 6, 'csv rows'); has(csv[0], 'sent to,what it is');
+  // a file: deflate in a base64url path segment, MD5 and digits-only SHA-256 hashes, cards and an SSN hash
+  await fill(p, 'trackleak-words', 'jo.tester@mail.example.net\n+44 20 7946 0958\n123-45-6789');
+  await p.setInputFiles('#trackleak-file', path.join(FX, 'trackleak.har')); await p.waitForFunction(() => /6 requests/.test(document.querySelector('#trackleak-summary').textContent));
+  has(await txt(p, 'trackleak-summary'), '6 requests, 4 to 4 other sites. 6 findings');
+  const t2 = await p.locator('#trackleak-table').innerText();
+  for (const x of ['MD5 hash', 'URL parameter hashed_email', 'URL path segment › base64 › deflate › JSON phone', 'SHA-256 hash (digits only)', 'Looks like a card number', '••••••••••••1111', 'cookie cc_num', 'X Pixel (ads)', 'Reddit Pixel (ads)']) has(t2, x, 'file');
+  if (/4111 1111 1111 1111|4111111111111111/.test(t2)) throw new Error('card shown in full');
+  if ((await p.locator('#trackleak-parties').innerText()).includes('bank.example')) throw new Error('two-part suffix: first party counted as third');
+  await fill(p, 'trackleak-words', ''); await p.waitForTimeout(700); has(await p.locator('#trackleak-table').innerText(), 'Hashed personal data (MD5)');
+  // another first site: everything else becomes third party
+  await click(p, 'trackleak-sample'); await p.waitForTimeout(500); await fill(p, 'trackleak-site', 'linkedin.com'); await p.waitForFunction(() => /7 to/.test(document.querySelector('#trackleak-summary').textContent));
+  has(await p.locator('#trackleak-parties').innerText(), 'example.com');
+  await fill(p, 'trackleak-site', ''); await fill(p, 'trackleak-words', '<img src=x onerror=alert(1)>'); await p.waitForTimeout(700); eq(await p.locator('#trackleak-table img, #trackleak-parties img').count(), 0, 'html escaped');
+  // Firefox: the page title is not an address, so the first document gives the site; short words must stand alone
+  const ffHar = { log: { version: '1.2', pages: [{ id: 'p', title: 'Your account' }], entries: [
+    { pageref: 'p', request: { method: 'GET', url: 'https://www.shop.example/account', headers: [] }, response: { status: 200, content: { mimeType: 'text/html' } } },
+    { pageref: 'p', request: { method: 'GET', url: 'https://cdn.shop.example/documents/logo.png', headers: [] }, response: { status: 200, content: { mimeType: 'image/png' } } },
+    { pageref: 'p', request: { method: 'GET', url: 'https://t.tracker.example/p?u=documents&ref=bob%20smith', headers: [] }, response: { status: 204, content: {} } } ] } };
+  await fill(p, 'trackleak-words', 'docs\nbob'); await fill(p, 'trackleak-input', JSON.stringify(ffHar)); await p.waitForFunction(() => /3 requests/.test(document.querySelector('#trackleak-summary').textContent));
+  has(await txt(p, 'trackleak-summary'), '1 to 1 other site. 1 finding'); const t3 = await p.locator('#trackleak-table').innerText(); has(t3, 'bob'); if (/docs/.test(t3)) throw new Error('short word matched inside another word');
+  await fill(p, 'trackleak-input', 'hello'); await p.waitForTimeout(700); has(await txt(p, 'trackleak-summary'), 'This is not a HAR file');
+  await fill(p, 'trackleak-input', '{"log":{}}'); await p.waitForTimeout(700); has(await txt(p, 'trackleak-summary'), 'no log.entries'); });
 t('dmarc', async p => {
   await click(p, 'dmarc-sample'); await p.waitForTimeout(400);
   const s = await txt(p, 'dmarc-summary'); has(s, '1 report, 4 sources, 1,601 messages'); has(s, '78% passed'); has(s, '340 not aligned, 12 failed');

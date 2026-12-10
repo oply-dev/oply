@@ -986,3 +986,16 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .key-table th[scope="col"]:nth-child(2) { inline-size: 26%; }
 .key-table th[scope="col"]:nth-child(3) { inline-size: 30%; }
 .key-kind { font-weight: 600; }
+
+/* ── Terraform state secret finder and tracker leak finder (js/more.js) ── */
+.tf-table th[scope="row"], .leak-table th[scope="row"], .leak-parties th[scope="row"] { inline-size: auto; color: var(--ink); font-weight: 400; overflow-wrap: anywhere; }
+.tf-table td, .leak-table td, .leak-parties td { overflow-wrap: anywhere; }
+.tf-table th[scope="col"]:first-child { inline-size: 34%; }
+.tf-table th[scope="col"]:nth-child(2) { inline-size: 30%; }
+.tf-addr { font-weight: 600; }
+.leak-table th[scope="col"]:first-child { inline-size: 32%; }
+.leak-table th[scope="col"]:nth-child(2) { inline-size: 34%; }
+.leak-url, .leak-where { font-size: var(--t-xs); overflow-wrap: anywhere; }
+.leak-words { min-block-size: 5.5rem; }
+.leak-sub { margin: var(--s-4, 16px) 0 var(--s-2, 8px); font-size: var(--t-sm); }
+.leak-parties th[scope="col"]:nth-child(3), .leak-parties th[scope="col"]:nth-child(4) { inline-size: 6rem; }
