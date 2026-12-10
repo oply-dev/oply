@@ -285,7 +285,7 @@ t('trackleak', async p => {
   const table = await p.locator('#trackleak-table').innerText();
   for (const x of ['px.ads.linkedin.com/wa/', 'request body › base64 › gzip › JSON element.domAttributes.data-file-details-name', 'SHA-256 hash', 'URL parameter ud[em]', 'URL parameter ep.file_name', 'alex@example.org', 'Datadog']) has(table, x, 'table');
   const parties = await p.locator('#trackleak-parties').innerText(); for (const x of ['HubSpot (marketing)', 'licdn.com', 'Meta Pixel (ads)']) has(parties, x, 'parties');
-  if (parties.includes('files.example.com')) throw new Error('first party listed as third party');
+  if (/(^|\s)files\.example\.com(\s|$)/m.test(parties)) throw new Error('first party listed as third party');
   has(await p.locator('#trackleak-auto').innerText(), 'example.com');
   const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'trackleak-csv')]); const f = '/tmp/leaks.csv'; await d.saveAs(f); const csv = fs.readFileSync(f, 'utf8').trim().split('\n'); eq(csv.length, 6, 'csv rows'); has(csv[0], 'sent to,what it is');
   // a file: deflate in a base64url path segment, MD5 and digits-only SHA-256 hashes, cards and an SSN hash
