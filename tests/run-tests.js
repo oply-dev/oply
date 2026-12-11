@@ -374,6 +374,33 @@ t('pdfmeta', async p => {
   await p.setInputFiles('#pdfmeta-file', f); await p.waitForFunction(() => !document.querySelector('#pdfmeta-run').disabled);
   has(await txt(p, 'pdfmeta-output'), 'No metadata found'); eq(requests.length, 0, 'external requests'); p.off('request', onRequest);
 });
+t('pdforganize', async p => {
+  const requests = []; const onRequest = r => { if (!r.url().startsWith(new URL(p.url()).origin)) requests.push(r.url()); }; p.on('request', onRequest);
+  const act = (name) => p.click(`#pdforganize-list button[aria-label="${name}"]`);
+  const rows = () => p.locator('#pdforganize-list li span').allTextContents();
+  // an encrypted PDF is refused with a pointer to the right tool
+  await p.setInputFiles('#pdforganize-file', path.join(FX, 'locked.pdf')); await p.waitForFunction(() => document.querySelector('#pdforganize-error').textContent);
+  has(await txt(p, 'pdforganize-error'), 'encrypted'); eq(await p.locator('#pdforganize-run').isDisabled(), true, 'run disabled');
+  // a broken file is refused too
+  await p.setInputFiles('#pdforganize-file', { name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a pdf') }); await p.waitForFunction(() => /Could not read/.test(document.querySelector('#pdforganize-error').textContent));
+  // three pages, 200, 300 and 400 points wide: move page 3 up, rotate page 1 twice, delete page 2
+  await p.setInputFiles('#pdforganize-file', path.join(FX, 'pages.pdf')); await p.waitForFunction(() => !document.querySelector('#pdforganize-run').disabled);
+  eq(JSON.stringify(await rows()), '["Page 1","Page 2","Page 3"]', 'rows'); eq(await txt(p, 'pdforganize-error'), '', 'error cleared');
+  await act('Move page 3 up'); eq(JSON.stringify(await rows()), '["Page 1","Page 3","Page 2"]', 'after move');
+  eq(await p.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Move page 3 up', 'focus stays on the moved page');
+  await p.keyboard.press('Enter'); eq(JSON.stringify(await rows()), '["Page 3","Page 1","Page 2"]', 'keyboard move'); await act('Move page 3 down');
+  await act('Rotate page 1 90° clockwise'); await act('Rotate page 1 90° clockwise'); await act('Delete page 2');
+  eq(JSON.stringify(await rows()), '["Page 1, rotated 180°","Page 3"]', 'after rotate and delete'); has(await txt(p, 'pdforganize-result'), 'Deleted page 2');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'pdforganize-run')]); eq(d.suggestedFilename(), 'pages-organized.pdf');
+  const f = '/tmp/pages-organized.pdf'; await d.saveAs(f);
+  const { PDFDocument } = require('../site/vendor/pdf-lib.min.js');
+  const out = await PDFDocument.load(fs.readFileSync(f));
+  eq(JSON.stringify(out.getPages().map(page => [page.getWidth(), page.getRotation().angle])), '[[200,180],[400,0]]', 'order and rotation');
+  eq((await PDFDocument.load(fs.readFileSync(path.join(FX, 'pages.pdf')))).getPageCount(), 3, 'original unchanged');
+  // the last page can't be deleted
+  await act('Delete page 3'); await act('Delete page 1'); has(await txt(p, 'pdforganize-error'), 'at least one page'); eq((await rows()).length, 1, 'one page left');
+  eq(requests.length, 0, 'external requests'); p.off('request', onRequest);
+});
 t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });
 t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')); await click(p,'ocr-run'); await p.waitForFunction(()=>/hello/i.test((document.getElementById('ocr-output').value||document.getElementById('ocr-output').textContent)),null,{timeout:90000}); has((await txt(p,'ocr-output')).toUpperCase(),'POCKET'); });
 t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });

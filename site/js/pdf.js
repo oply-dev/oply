@@ -243,6 +243,102 @@ const pdfsplit = {
     };
   },
 };
+const pdforganize = {
+  id: "pdforganize",
+  name: "Organize PDF pages",
+  desc: "Reorder, rotate and delete the pages of a PDF.",
+  category: "PDF",
+  icon: "▤",
+  render(root) {
+    root.innerHTML = `<div class="stack"><div class="field"><label for="pdforganize-file">Choose a PDF</label><input id="pdforganize-file" type="file" accept="application/pdf,.pdf"></div><ol id="pdforganize-list" class="stack" aria-label="Pages in the new order"></ol><div><button id="pdforganize-run" class="button primary" disabled>Download organized PDF</button></div><div id="pdforganize-result" class="notice" role="status">Choose a PDF to get started.</div><p class="hint">Rotation is stored as a page setting, so nothing is re-compressed. Your original file is not changed.</p><div id="pdforganize-error" class="error" role="status"></div></div>`;
+    // One entry per kept page: its index in the source and the quarter turns added.
+    let file, src, pages = [], sequence = 0;
+    const list = $(root, "#pdforganize-list"), run = $(root, "#pdforganize-run"), result = $(root, "#pdforganize-result"), error = $(root, "#pdforganize-error");
+    function paint(focus) {
+      list.innerHTML = pages
+        .map((p, i) => {
+          const n = p.index + 1, turned = p.turns ? `, rotated ${p.turns * 90}°` : "";
+          return `<li class="row"><span class="grow">Page ${n}${turned}</span><button class="button small" data-act="up" data-i="${i}" aria-label="Move page ${n} up" ${i === 0 ? "disabled" : ""}>↑</button><button class="button small" data-act="down" data-i="${i}" aria-label="Move page ${n} down" ${i === pages.length - 1 ? "disabled" : ""}>↓</button><button class="button small" data-act="rotate" data-i="${i}" aria-label="Rotate page ${n} 90° clockwise">⟳</button><button class="button small" data-act="delete" data-i="${i}" aria-label="Delete page ${n}">✕</button></li>`;
+        })
+        .join("");
+      // Painting replaces the buttons, so put keyboard focus back where it was.
+      if (focus) {
+        const row = list.children[focus.i];
+        const button = row && (row.querySelector(`[data-act="${focus.act}"]:not([disabled])`) || row.querySelector("button:not([disabled])"));
+        if (button) button.focus();
+      }
+    }
+    $(root, "#pdforganize-file").onchange = async (e) => {
+      const current = ++sequence;
+      file = e.target.files[0]; src = null; pages = []; run.disabled = true; error.textContent = ""; paint();
+      result.textContent = "Choose a PDF to get started.";
+      if (!file) return;
+      result.textContent = "Reading PDF…";
+      try {
+        const { PDFDocument } = await lib();
+        const loaded = await PDFDocument.load(await file.arrayBuffer());
+        if (current !== sequence) return;
+        src = loaded;
+        pages = src.getPageIndices().map((index) => ({ index, turns: 0 }));
+        paint();
+        run.disabled = false;
+        result.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"}. Reorder, rotate or delete them, then download.`;
+      } catch (e) {
+        if (current !== sequence) return;
+        result.textContent = "No PDF loaded.";
+        error.textContent = /encrypt/i.test(e.message || "") ? "This PDF is encrypted. Use the Unlock PDF tool first." : "Could not read this PDF. Check that it is valid.";
+      }
+    };
+    list.onclick = (e) => {
+      const button = e.target.closest("[data-act]");
+      if (!button) return;
+      let i = Number(button.dataset.i);
+      const act = button.dataset.act, n = pages[i].index + 1;
+      error.textContent = "";
+      if (act === "delete") {
+        if (pages.length === 1) {
+          error.textContent = "A PDF needs at least one page, so the last page can't be deleted.";
+          return;
+        }
+        pages.splice(i, 1);
+        result.textContent = `Deleted page ${n}. ${pages.length} page${pages.length === 1 ? "" : "s"} left.`;
+        i = Math.min(i, pages.length - 1);
+      } else if (act === "rotate") {
+        pages[i].turns = (pages[i].turns + 1) % 4;
+        result.textContent = `Page ${n} rotated ${pages[i].turns * 90}°.`;
+      } else {
+        const j = i + (act === "up" ? -1 : 1);
+        [pages[i], pages[j]] = [pages[j], pages[i]];
+        result.textContent = `Page ${n} is now number ${j + 1} of ${pages.length}.`;
+        i = j;
+      }
+      paint({ i, act });
+    };
+    run.onclick = async () => {
+      if (!src || !file) return;
+      const current = sequence, order = pages.map((p) => ({ ...p })), name = file.name;
+      run.disabled = true; error.textContent = ""; result.textContent = "Building PDF…";
+      try {
+        const { PDFDocument, degrees } = await lib();
+        const out = await PDFDocument.create();
+        const copied = await out.copyPages(src, order.map((p) => p.index));
+        copied.forEach((page, i) => {
+          if (order[i].turns) page.setRotation(degrees((page.getRotation().angle + order[i].turns * 90) % 360));
+          out.addPage(page);
+        });
+        const bytes = await out.save();
+        if (current !== sequence) return;
+        download(bytes, `${name.replace(/\.pdf$/i, "")}-organized.pdf`, "application/pdf");
+        result.textContent = `Downloaded a PDF with ${order.length} page${order.length === 1 ? "" : "s"}.`;
+      } catch (e) {
+        if (current !== sequence) return;
+        result.textContent = "No PDF created."; error.textContent = "Could not build the PDF. Check that the file is valid.";
+      } finally {
+        if (current === sequence) run.disabled = false;
+      }
+    };
+  },
+};
 const img2pdf = {
   id: "img2pdf",
   name: "Images to PDF",
@@ -349,4 +445,4 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, pdfunlock, pdfmeta, img2pdf, ocr];
+export const pdfTools = [pdfmerge, pdfsplit, pdforganize, pdfunlock, pdfmeta, img2pdf, ocr];
