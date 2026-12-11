@@ -83,6 +83,7 @@ export const TOOLS = [
   // PDF
   t("pdfmerge", "PDF merge", "Combine multiple PDFs in the order you choose.", "PDF", "a+b", "pdf", "join combine"),
   t("pdfsplit", "PDF split & extract", "Pick pages from a PDF or split it into single pages.", "PDF", "a|b", "pdf", "pages separate"),
+  { ...t("pdfwatermark", "Watermark PDF", "Stamp selected pages of a PDF with centered or tiled text.", "PDF", "wm", "pdf", "stamp copy draft"), backgroundRequests: false },
   t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),
   t("ocr", "Image to text OCR", "Extract English text from an image on your device.", "PDF", "[a]", "pdf", "scan recognize recognise"),
 

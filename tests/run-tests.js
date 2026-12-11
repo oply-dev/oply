@@ -338,6 +338,54 @@ t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await
 t('colorpicker', async p => { await fill(p,'color-hex','#ff0000'); await p.locator('#color-hex').blur(); await p.waitForTimeout(200); has((await txt(p,'color-rgb')).replace(/\s/g,''),'255,0,0'); has((await txt(p,'color-hsl')).replace(/\s/g,''),'0,100%,50%'); });
 t('pdfmerge', async p => { await p.setInputFiles('#pdfmerge-files',[path.join(FX,'a.pdf'),path.join(FX,'b.pdf')]); const [d]=await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfmerge-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfmerge-result'),'5'); if(d){await d.saveAs('/tmp/merged.pdf'); has(fs.readFileSync('/tmp/merged.pdf','latin1').slice(0,5),'%PDF');} });
 t('pdfsplit', async p => { await p.setInputFiles('#pdfsplit-file', path.join(FX,'a.pdf')); await fill(p,'pdfsplit-ranges','1-2'); await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfsplit-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfsplit-result'),'2'); });
+t('pdfwatermark', async p => {
+  const { PDFArray, PDFDocument, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
+  const file = path.join(FX, 'a.pdf');
+  const pageCount = (await PDFDocument.load(fs.readFileSync(file))).getPageCount();
+  eq(await val(p, 'pdfwatermark-opacity'), '25');
+  eq(await val(p, 'pdfwatermark-angle'), '45');
+  eq(await val(p, 'pdfwatermark-position'), 'center');
+  await p.waitForSelector('#pdfwatermark-run:enabled');
+  await p.evaluate(() => document.fonts.ready);
+  await p.context().setOffline(true);
+  const requests = [];
+  p.on('request', req => { if (/^https?:/.test(req.url())) requests.push(req.url()); });
+  await p.setInputFiles('#pdfwatermark-file', file);
+  const stamp = 'DRAFT';
+  const encodedStamp = '<' + Buffer.from(stamp).toString('hex').toUpperCase() + '>';
+  await fill(p, 'pdfwatermark-text', stamp);
+  for (const [position, ranges, selected] of [['center', '', pageCount], ['tiled', '1-2,2', 2]]) {
+    await p.selectOption('#pdfwatermark-position', position);
+    await fill(p, 'pdfwatermark-ranges', ranges);
+    await click(p, 'pdfwatermark-run');
+    const [download] = await Promise.all([p.waitForEvent('download'), click(p, 'pdfwatermark-download')]);
+    has(await txt(p, 'pdfwatermark-result'), `Watermarked ${selected} of ${pageCount} pages.`);
+    eq(download.suggestedFilename(), 'a-watermarked.pdf');
+    const bytes = fs.readFileSync(await download.path());
+    eq(bytes.toString('ascii', 0, 4), '%PDF');
+    const output = await PDFDocument.load(bytes);
+    eq(output.getPageCount(), pageCount);
+    const stampCounts = output.getPages().map(page => {
+      const contents = page.node.Contents();
+      const streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+      return streams.reduce((count, ref) => {
+        const data = decodePDFRawStream(output.context.lookup(ref)).decode();
+        return count + Buffer.from(data).toString('latin1').split(encodedStamp).length - 1;
+      }, 0);
+    });
+    if (position === 'center') eq(stampCounts.every(n => n === 1), true, 'one stamp per page');
+    else {
+      eq(stampCounts[0] > 1 && stampCounts[1] > 1, true, 'tiled stamps on pages 1 and 2');
+      eq(stampCounts[2], 0, 'page 3 outside the range');
+    }
+  }
+  eq(requests.length, 0, 'HTTP requests during watermarking: ' + requests.join(', '));
+  if (await p.evaluate(() => !!navigator.serviceWorker?.controller)) {
+    await p.reload();
+    await p.waitForSelector('#pdfwatermark-run:enabled');
+    eq(await txt(p, 'pdfwatermark-error'), '', 'cached PDF library after an offline reload');
+  }
+});
 t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });
 t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')); await click(p,'ocr-run'); await p.waitForFunction(()=>/hello/i.test((document.getElementById('ocr-output').value||document.getElementById('ocr-output').textContent)),null,{timeout:90000}); has((await txt(p,'ocr-output')).toUpperCase(),'POCKET'); });
 t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });
@@ -461,7 +509,8 @@ t('breathe', async p => {
 
 (async () => {
   const base = BASE_URL || await serve();
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const executablePath = process.env.CHROME_PATH || (fs.existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined);
+  const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] });
   const only = process.argv.slice(2);
   // home
   { const ctx = await browser.newContext({ viewport: {width:1280,height:900}, acceptDownloads: true }); const p = await ctx.newPage(); const errs=[]; const ext=[];
@@ -600,7 +649,7 @@ t('breathe', async p => {
       const { pathToFileURL } = require('url');
       const worker = await import(pathToFileURL(path.join(__dirname, '..', 'worker', 'visits.mjs')).href);
       const tools = await import(pathToFileURL(path.join(__dirname, '..', 'site', 'js', 'tools.js')).href);
-      const ids = tools.TOOLS.map(t => t.id).sort();
+      const ids = tools.TOOLS.filter(t => t.backgroundRequests !== false).map(t => t.id).sort();
       check(JSON.stringify(ids) === JSON.stringify(worker.ROUTES.filter(r => r !== 'home').sort()) && worker.ROUTES.includes('home'), 'worker allowlist differs from tools.js');
       const rows = []; const env = { STATS_KEY: 'test-key-123', DB: { prepare: sql => ({ bind: (...a) => ({ run: async () => { if (!/ON CONFLICT/.test(sql)) throw new Error('not an upsert'); rows.push(a); }, all: async () => ({ results: [{ sql: sql.slice(0, 20), since: a[0] }] }), first: async () => { const seen = rows.filter(r => r[0] === a[0] && r[3] === a[1]).length; return { known: seen, total: new Set(rows.filter(r => r[0] === a[0]).map(r => r[3])).size + (env.__more || 0) }; } }) }) } };
       const post = (body, headers = {}, method = 'POST', pathname = '/_v') => worker.default.fetch(new Request('https://oply.dev' + pathname, { method, headers: { 'Content-Type': 'text/plain', Origin: 'https://oply.dev', 'Sec-Fetch-Site': 'same-origin', ...headers }, body: method === 'POST' ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined }), env);
@@ -651,6 +700,8 @@ t('breathe', async p => {
       check(gpc.posts.length === 0, 'beacon sent with Global Privacy Control');
       const ownRef = await visitor({}, null, async p => { await p.goto('https://oply.dev/#/tool/hash', { referer: 'https://oply.dev/x' }); await p.waitForSelector('[data-testid=tool-hash]'); });
       check(JSON.stringify(ownRef.posts) === JSON.stringify([{ r: 'hash', k: 'load', ref: '' }]), 'own referrer or direct tool load: ' + JSON.stringify(ownRef.posts));
+      const watermark = await visitor({}, null, async p => { await p.goto('https://oply.dev/#/tool/pdfwatermark'); await p.waitForSelector('#pdfwatermark-run:enabled'); });
+      check(watermark.posts.length === 0, 'beacon sent from the watermark tool');
       // localhost and any other host: nothing is sent
       const ctx = await browser.newContext({ serviceWorkers: 'block' }); const p = await ctx.newPage(); const sent = []; p.on('request', r => { if (new URL(r.url()).pathname === '/_v') sent.push(r.url()); });
       await p.goto(base); await p.waitForTimeout(500); await go(p, '#/tool/json'); await p.waitForTimeout(300); check(sent.length === 0, 'beacon sent from ' + base); await ctx.close();
