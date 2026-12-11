@@ -61,6 +61,8 @@ export const TOOLS = [
   t("pqcheck", "Post-quantum key exchange checker", "Check that your SSH and TLS setup really uses ML-KEM post-quantum key exchange, and get the fix.", "Developer", "pq", "more", "post-quantum pqc ml-kem mlkem768x25519 x25519mlkem768 kyber ssh kexalgorithms sshd_config ssh_config nginx ssl_ecdh_curve apache haproxy caddy traefik openssl tls 1.3 harvest now decrypt later quantum"),
   t("tfsecrets", "Terraform state secret finder", "Find the passwords, keys and tokens stored in a Terraform state or plan file, and get a rotation list.", "Developer", "tf", "more", "terraform tfstate terraform.tfstate state file plan json terraform show -json hcp terraform cloud tfe breach rotate secrets sensitive aws_iam_access_key random_password tls_private_key opentofu credentials leak"),
 
+  t("headers", "Security headers checker", "Paste response headers and see what to fix in CSP, HSTS, cookies and more.", "Developer", "H!", "more2", "http response security csp hsts cookie cors policy"),
+
   // Privacy
   t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),
   t("hash", "Hash generator", "Calculate common hashes for text or a local file.", "Privacy", "#", "privacy", "md5 sha sha256 checksum"),
@@ -74,6 +76,8 @@ export const TOOLS = [
   t("agentperms", "Claude Code permissions checker", "Find secrets saved by “don't ask again” and risky allow rules in Claude Code settings.", "Privacy", "cc", "more", "claude code settings.local.json settings.json permissions allow deny bash dont ask again secret token leak agent coding agent allowedtools"),
   t("keycheck", "Key & certificate checker", "Find SSH, PGP and TLS keys on P-256, Ed25519 or other algorithms you should replace now.", "Privacy", "key", "more", "ssh key pgp gpg certificate x509 pem jwk jwks p-256 ed25519 curve25519 rsa ecdsa p-384 ml-dsa post-quantum quantum fingerprint authorized_keys known_hosts nsa advisory weak key audit"),
   t("trackleak", "Tracker leak finder", "Open a HAR file to see what a page sent to ad and analytics companies, even hidden in base64, gzip or hashes.", "Privacy", "px", "more", "tracking pixel tracker ad tag meta pixel linkedin insight tag google analytics tiktok hubspot hashed email sha256 base64 gzip har network leak file names pii third party privacy audit"),
+
+  t("hiddenprompt", "Hidden page instruction finder", "Find text in a web page that people cannot see but AI agents read.", "Privacy", "h!", "more2", "html hidden prompt injection agent instructions source unicode"),
 
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),

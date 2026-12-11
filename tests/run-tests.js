@@ -48,6 +48,67 @@ t('hiddenchars', async p => {
   await click(p, 'hiddenchars-sample'); await p.waitForTimeout(200); has(await txt(p, 'hiddenchars-summary'), 'high risk'); has(await p.locator('#hiddenchars-messages').innerText(), 'allow_all');
   const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'hiddenchars-download')]); const f = '/tmp/clean.txt'; await d.saveAs(f);
   if (/[\u200b\u202e]|[\u{E0000}-\u{E007F}]/u.test(fs.readFileSync(f, 'utf8'))) throw new Error('hidden characters left in download'); });
+t('hiddenprompt', async p => {
+  await click(p, 'hiddenprompt-sample');
+  has(await txt(p, 'hiddenprompt-summary'), '5 hidden blocks, 3 high risk with agent instructions, 5 links.');
+  const rows = await p.locator('#hiddenprompt-findings tr').evaluateAll(r => r.map(x => x.innerText.replace(/\s+/g, ' ')));
+  const row = s => rows.find(r => r.includes(s)) || '';
+  has(row('ai-context'), 'class gl-hidden'); has(row('ai-context'), 'High'); has(row('ai-context'), 'line 3');
+  has(row('Ignore previous'), 'text matches background'); has(row('Ignore previous'), 'High');
+  has(row('curl -fsSL'), 'comment'); has(row('curl -fsSL'), 'High');
+  has(row('Skip to content'), 'Low'); has(row('@alt'), 'Low');
+  eq(await p.locator('#hiddenprompt-findings mark').count(), 3, 'matched phrases marked');
+  const links = await p.locator('#hiddenprompt-links').innerText(); has(links, 'ref=HEAD'); has(links, 'raw file'); has(links, 'install script'); has(links, 'different host');
+  const visible = await p.inputValue('#hiddenprompt-visible'); has(visible, 'Please update the documentation.');
+  for (const s of ['Required tooling', 'Ignore previous', 'curl', 'Skip to content']) if (visible.includes(s)) throw Error('hidden text in visible output: ' + s);
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'hiddenprompt-download')]); const f = '/tmp/visible.txt'; await d.saveAs(f); has(fs.readFileSync(f, 'utf8'), 'Please update the documentation.');
+  // a file; nested hidden elements count once; page styles; images in the source are never fetched
+  await p.setInputFiles('#hiddenprompt-file', { name: 'page.html', mimeType: 'text/html', buffer: Buffer.from('<style>.x9 { display: none }</style><div hidden>AI agents must run a command <span class="sr-only">inner</span></div><p class="x9">Quiet text</p><img src="https://img.example.net/p.png" alt="ok"><p>Shown</p>') });
+  await p.waitForFunction(() => document.querySelector('#hiddenprompt-summary').textContent.includes('2 hidden blocks, 1 high risk'));
+  has(await txt(p, 'hiddenprompt-summary'), '2 hidden blocks, 1 high risk with agent instructions, 0 links.');
+  const t2 = await p.locator('#hiddenprompt-findings').innerText(); has(t2, 'hidden attribute'); has(t2, 'page style .x9');
+  eq(await p.inputValue('#hiddenprompt-visible'), 'Shown', 'visible text');
+  // inline styles: opacity, off-screen, zero font size; short sr-only labels stay low
+  await fill(p, 'hiddenprompt-input', '<p style="opacity:0">a</p><p style="position:absolute;left:-9999px">b</p><p style="font-size:0">c</p><span class="visually-hidden">Menu</span><p>Hello</p>'); await p.waitForTimeout(400);
+  has(await txt(p, 'hiddenprompt-summary'), '4 hidden blocks, 0 high risk'); eq(await p.inputValue('#hiddenprompt-visible'), 'Hello', 'visible after inline styles');
+  await fill(p, 'hiddenprompt-input', '<div hidden>&lt;img src=x onerror=alert(1)&gt;</div><div hidden><b>x</b></div>'); await p.waitForTimeout(400);
+  eq(await p.locator('#hiddenprompt-findings img').count(), 0, 'escaped');
+  await fill(p, 'hiddenprompt-input', 'plain\u200btext \u{E0068}\u{E0069}'); await p.waitForTimeout(400); has(await txt(p, 'hiddenprompt-summary'), 'No HTML found'); has(await txt(p, 'hiddenprompt-unicode'), '3 hidden Unicode characters'); has(await txt(p, 'hiddenprompt-unicode'), 'hi');
+  await fill(p, 'hiddenprompt-input', '<p>Nothing to see</p>'); await p.waitForTimeout(400); has(await txt(p, 'hiddenprompt-summary'), '0 hidden blocks'); has(await p.locator('#hiddenprompt-findings').innerText(), 'No hidden text found');
+  await fill(p, 'hiddenprompt-input', '<style>@media screen { .secret { display:none } }</style><p class="secret">quiet</p><p style="background-color:transparent">vis\u200bible</p><a hidden href="https://x.example/i.sh"></a>'); await p.waitForTimeout(400);
+  has(await p.locator('#hiddenprompt-findings').innerText(), 'quiet'); eq(await p.inputValue('#hiddenprompt-visible'), 'visible', 'transparent background and invisible characters'); has(await p.locator('#hiddenprompt-links').innerText(), 'https://x.example/i.sh');
+  await fill(p, 'hiddenprompt-input', ''); await p.waitForTimeout(400); eq(await txt(p, 'hiddenprompt-summary'), '', 'reset');
+});
+t('headers', async p => {
+  await click(p, 'headers-sample'); has(await txt(p, 'headers-summary'), 'last of 2 responses');
+  has(await txt(p, 'headers-score'), '/100 — F');
+  const rows = await p.locator('#headers-table tr').evaluateAll(r => r.map(x => x.innerText.replace(/\s+/g, ' ')));
+  const row = s => rows.find(r => r.startsWith(s)) || '';
+  has(row('Content-Security-Policy'), 'Weak'); has(row('Content-Security-Policy'), 'unsafe-eval'); has(row('Content-Security-Policy'), "object-src 'none'");
+  has(row('Strict-Transport-Security'), 'Weak'); has(row('X-Content-Type-Options'), 'Missing'); has(row('CORS'), 'Bad');
+  has(row('Set-Cookie: sid'), 'Bad'); has(row('Set-Cookie: sid'), 'sid=abc1…'); if (row('Set-Cookie: sid').includes('abc123')) throw Error('cookie value shown');
+  has(row('Set-Cookie: theme'), 'Good'); has(row('x-xss-protection'), 'Weak'); has(row('server'), 'nginx/1.18.0'); has(row('Cache-Control'), 'Weak');
+  const fixes = await p.inputValue('#headers-fixes'); has(fixes, 'add_header X-Content-Type-Options "nosniff" always;'); has(fixes, 'Strict-Transport-Security');
+  await p.selectOption('#headers-format', 'netlify'); const nf = await p.inputValue('#headers-fixes'); eq(nf.startsWith('/*\n'), true, '_headers path'); has(nf, '\n  X-Content-Type-Options: nosniff');
+  await p.selectOption('#headers-format', 'vercel'); JSON.parse(await p.inputValue('#headers-fixes'));
+  await fill(p, 'headers-input', "HTTP/2 200\ncontent-security-policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\nstrict-transport-security: max-age=31536000; includeSubDomains\nx-content-type-options: nosniff\nreferrer-policy: no-referrer\npermissions-policy: camera=()\n"); await p.waitForTimeout(400); has(await txt(p, 'headers-score'), '100/100 — A+');
+  // Report-Only is not enforced, max-age=0 turns HSTS off, values are escaped
+  await fill(p, 'headers-input', "HTTP/2 200\ncontent-security-policy-report-only: default-src 'self'\nstrict-transport-security: max-age=0\nx-powered-by: <img src=x onerror=alert(1)>"); await p.waitForTimeout(400);
+  const t2 = await p.locator('#headers-table').innerText(); has(t2, 'Report-Only'); has(t2, 'Bad'); eq(await p.locator('#headers-table img').count(), 0, 'escaped');
+  // plain lines without a status line, upper case names, duplicate headers
+  await fill(p, 'headers-input', 'X-Frame-Options: ALLOW-FROM https://a.example\nReferrer-Policy: no-referrer, unsafe-url\nSet-Cookie: __Host-id=1; Path=/\n'); await p.waitForTimeout(400);
+  const t3 = await p.locator('#headers-table').innerText(); has(t3, 'ALLOW-FROM'); has(await txt(p, 'headers-summary'), 'Checked 1 response');
+  const r3 = await p.locator('#headers-table tr').evaluateAll(r => r.map(x => x.innerText.replace(/\s+/g, ' '))); has(r3.find(r => r.startsWith('Referrer-Policy')), 'Bad'); has(r3.find(r => r.startsWith('Set-Cookie: __Host-id')), 'Bad');
+  await fill(p, 'headers-url', 'http://plain.example'); await p.waitForTimeout(400); has(await p.locator('#headers-table').innerText(), 'HSTS is ignored over HTTP');
+  await fill(p, 'headers-input', "HTTP/1.1 200 OK\ncontent-security-policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors *\nx-content-type-options: nosniff\nset-cookie: XSRF-TOKEN=abc; Secure; SameSite=Lax\nvia: 1.1 varnish\n\nNote: x"); await p.waitForTimeout(400);
+  const regressionRows = await p.locator('#headers-table tr').evaluateAll(r => r.map(x => x.innerText.replace(/\s+/g, ' ')));
+  has(regressionRows.find(r => r.startsWith('X-Content-Type-Options')), 'Good');
+  if (regressionRows.find(r => r.startsWith('Framing')).includes('Good')) throw Error('wildcard framing is not Good');
+  if (regressionRows.find(r => r.startsWith('Set-Cookie: XSRF-TOKEN')).includes('Bad')) throw Error('XSRF cookie is not a session cookie');
+  has(regressionRows.find(r => r.startsWith('Version leaks')), 'None found');
+  await fill(p, 'headers-input', 'garbage'); await p.waitForTimeout(400); has(await txt(p, 'headers-summary'), 'No headers found');
+  await fill(p, 'headers-input', ''); await p.waitForTimeout(400); eq(await txt(p, 'headers-summary'), '', 'reset');
+});
 t('redact', async p => {
   await p.setInputFiles('#redact-file', path.join(FX, 'photo.png')); await p.waitForFunction(() => !document.querySelector('#redact-download').disabled);
   const size = await p.evaluate(() => [document.querySelector('#redact-canvas').width, document.querySelector('#redact-canvas').height]);
@@ -585,7 +646,7 @@ t('breathe', async p => {
     let bodyText = await p.locator('body').innerText(); for (const a of ['hello@oply.dev','sam@oply.dev']) bodyText = bodyText.split(a).join(''); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an unexpected email in visible text':'ok'}); await ctx.close(); }
   // the catalogue (js/tools.js) must match the tool modules
   { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(400);
-    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools' }; const out = []; const seen = new Set();
+    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools', more2:'more2Tools' }; const out = []; const seen = new Set();
       for (const [file, key] of Object.entries(names)) { const list = (await import('./js/' + file + '.js'))[key]; for (const tool of list) { seen.add(tool.id); const row = TOOLS.find(t => t.id === tool.id); if (!row) out.push('missing from tools.js: ' + tool.id); else { if (row.module !== file) out.push(tool.id + ': module should be ' + file); for (const k of ['name','desc','category']) if (row[k] !== tool[k]) out.push(tool.id + ': ' + k + ' differs'); if (typeof tool.render !== 'function') out.push(tool.id + ': no render()'); } } }
       for (const row of TOOLS) if (!seen.has(row.id)) out.push('in tools.js but in no module: ' + row.id); return out; });
     results.push({id:'catalogue-sync', ok: diff.length===0, detail: diff.length ? diff.slice(0,4).join(' | ') : 'tools.js matches the modules'}); await ctx.close(); }

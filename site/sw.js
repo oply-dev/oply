@@ -5,7 +5,7 @@
 // only the fallback. The heavy engines under vendor/ (PDF, OCR) never change,
 // so they are served from the cache once a tool has used them. This includes
 // the qpdf worker modules and wasm under vendor/qpdf/.
-const SHELL = "oply-shell-v6";
+const SHELL = "oply-shell-v7";
 const VENDOR = "oply-vendor-v1";
 const FILES = [
   "./",
@@ -36,6 +36,7 @@ const FILES = [
   "js/motion.js",
   "js/extras.js",
   "js/more.js",
+  "js/more2.js",
   "LICENSE",
   "THIRD_PARTY_LICENSES.txt",
 ];
