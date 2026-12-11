@@ -3,7 +3,7 @@ const { chromium } = pw;
 const http = require('http'), fs = require('fs'), path = require('path');
 const ROOT = path.resolve(__dirname, '../site');
 const FX = path.join(__dirname, 'fixtures');
-const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm','.gz':'application/gzip'};
+const mime = {'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.wasm':'application/wasm','.gz':'application/gzip'};
 const BASE_URL = process.env.BASE_URL;
 let server;
 function serve() { return new Promise(r => { server = http.createServer((q, s) => {
@@ -336,6 +336,26 @@ t('imgcompress', async p => { await p.setInputFiles('#img-file', path.join(FX,'p
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();
   const nonblank = await c.evaluate(cv => { const d = cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data; for (let i=3;i<d.length;i+=4) if(d[i]>0 && !(d[i-3]>250&&d[i-2]>250&&d[i-1]>250)) return true; return false; }); if(!nonblank) throw new Error('canvas blank after draw'); });
 t('colorpicker', async p => { await fill(p,'color-hex','#ff0000'); await p.locator('#color-hex').blur(); await p.waitForTimeout(200); has((await txt(p,'color-rgb')).replace(/\s/g,''),'255,0,0'); has((await txt(p,'color-hsl')).replace(/\s/g,''),'0,100%,50%'); });
+t('pdfunlock', async p => {
+  const external = []; const origin = new URL(p.url()).origin;
+  const observe = request => { if (!request.url().startsWith(origin + '/') && !request.url().startsWith('blob:')) external.push(request.url()); };
+  p.on('request', observe);
+  await p.setInputFiles('#pdfunlock-file', path.join(FX, 'locked.pdf'));
+  await fill(p, 'pdfunlock-password', 'wrong'); await click(p, 'pdfunlock-run');
+  await p.waitForFunction(() => document.querySelector('#pdfunlock-error').textContent.includes('Incorrect password'));
+  eq(await val(p, 'pdfunlock-password'), '', 'password cleared after error');
+  await fill(p, 'pdfunlock-password', 'test');
+  let [d] = await Promise.all([p.waitForEvent('download'), click(p, 'pdfunlock-run')]);
+  eq(d.suggestedFilename(), 'locked-unlocked.pdf'); await d.saveAs('/tmp/oply-unlocked.pdf');
+  let bytes = fs.readFileSync('/tmp/oply-unlocked.pdf'); has(bytes.toString('latin1', 0, 5), '%PDF');
+  if (bytes.includes(Buffer.from('/Encrypt'))) throw new Error('PDF remains encrypted');
+  eq(await val(p, 'pdfunlock-password'), '', 'password cleared after success');
+  await p.setInputFiles('#pdfunlock-file', path.join(FX, 'owner-restricted.pdf'));
+  [d] = await Promise.all([p.waitForEvent('download'), click(p, 'pdfunlock-run')]);
+  await d.saveAs('/tmp/oply-owner-unlocked.pdf'); bytes = fs.readFileSync('/tmp/oply-owner-unlocked.pdf');
+  has(bytes.toString('latin1', 0, 5), '%PDF'); if (bytes.includes(Buffer.from('/Encrypt'))) throw new Error('owner restrictions remain');
+  p.off('request', observe); eq(external.length, 0, 'external requests');
+});
 t('pdfmerge', async p => { await p.setInputFiles('#pdfmerge-files',[path.join(FX,'a.pdf'),path.join(FX,'b.pdf')]); const [d]=await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfmerge-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfmerge-result'),'5'); if(d){await d.saveAs('/tmp/merged.pdf'); has(fs.readFileSync('/tmp/merged.pdf','latin1').slice(0,5),'%PDF');} });
 t('pdfsplit', async p => { await p.setInputFiles('#pdfsplit-file', path.join(FX,'a.pdf')); await fill(p,'pdfsplit-ranges','1-2'); await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfsplit-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfsplit-result'),'2'); });
 t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });

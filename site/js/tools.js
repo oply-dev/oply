@@ -82,6 +82,7 @@ export const TOOLS = [
 
   // PDF
   t("pdfmerge", "PDF merge", "Combine multiple PDFs in the order you choose.", "PDF", "a+b", "pdf", "join combine"),
+  t("pdfunlock", "Unlock PDF", "Remove a PDF password or restrictions using a password you know.", "PDF", "key", "pdf", "decrypt password"),
   t("pdfsplit", "PDF split & extract", "Pick pages from a PDF or split it into single pages.", "PDF", "a|b", "pdf", "pages separate"),
   t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),
   t("ocr", "Image to text OCR", "Extract English text from an image on your device.", "PDF", "[a]", "pdf", "scan recognize recognise"),

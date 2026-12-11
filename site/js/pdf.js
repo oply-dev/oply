@@ -1,5 +1,45 @@
 import { $, esc, loadScript, download, copyButton } from "./common.js";
 const lib = () => loadScript("vendor/pdf-lib.min.js", "PDFLib");
+const pdfunlock = {
+  id: "pdfunlock",
+  name: "Unlock PDF",
+  desc: "Remove a PDF password or restrictions using a password you know.",
+  category: "PDF",
+  icon: "▧",
+  render(root) {
+    root.innerHTML = `<div class="stack"><div class="field"><label for="pdfunlock-file">Choose a PDF</label><input id="pdfunlock-file" type="file" accept="application/pdf,.pdf"></div><div class="field"><label for="pdfunlock-password">Password (leave blank if the PDF opens without one)</label><input id="pdfunlock-password" type="password" autocomplete="off"></div><div><button id="pdfunlock-run" class="button primary">Unlock</button></div><div id="pdfunlock-result" class="notice" role="status">Choose a PDF to get started.</div><div id="pdfunlock-error" class="error" role="status"></div></div>`;
+    $(root, "#pdfunlock-run").onclick = async () => {
+      const file = $(root, "#pdfunlock-file").files[0];
+      const password = $(root, "#pdfunlock-password");
+      if (!file) {
+        password.value = "";
+        $(root, "#pdfunlock-error").textContent = "Choose a PDF first.";
+        return;
+      }
+      const button = $(root, "#pdfunlock-run");
+      button.disabled = true;
+      $(root, "#pdfunlock-error").textContent = "";
+      $(root, "#pdfunlock-result").textContent = "Unlocking PDF…";
+      let qpdf;
+      try {
+        const { createQpdf } = await import("../vendor/qpdf/index.js");
+        qpdf = await createQpdf();
+        const result = await qpdf.decrypt(await file.arrayBuffer(), { password: password.value });
+        download(result.output, `${file.name.replace(/\.pdf$/i, "")}-unlocked.pdf`, "application/pdf");
+        $(root, "#pdfunlock-result").textContent = "Unlocked PDF downloaded.";
+      } catch (e) {
+        $(root, "#pdfunlock-result").textContent = "No PDF created.";
+        $(root, "#pdfunlock-error").textContent = e.code === "INVALID_PASSWORD"
+          ? "Incorrect password. Please try again."
+          : "Could not unlock this PDF. Check that the file is valid and try again.";
+      } finally {
+        password.value = "";
+        if (qpdf) qpdf.terminate();
+        button.disabled = false;
+      }
+    };
+  },
+};
 const pdfmerge = {
   id: "pdfmerge",
   name: "PDF merge",
@@ -252,4 +292,4 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, img2pdf, ocr];
+export const pdfTools = [pdfmerge, pdfsplit, pdfunlock, img2pdf, ocr];
