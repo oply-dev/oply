@@ -7,13 +7,13 @@
 // answers with an empty body. Anything that is not an allowlisted page name is
 // rejected.
 
-// The home page and the 63 tool ids from site/js/tools.js. A test keeps this
+// The home page and the 67 tool ids from site/js/tools.js. A test keeps this
 // list identical to the catalogue.
 export const ROUTES = [
   "home",
   "diff", "markdown", "wordcount", "case", "lorem", "sortlines", "slug", "resume",
-  "json", "base64", "jwt", "regex", "uuid", "urlcodec", "timestamp", "qr", "cron", "chmod", "cidr", "alternatives", "aicrawlers", "actionscheck", "dmarc", "pqcheck", "tfsecrets",
-  "password", "hash", "fingerprint", "notes", "exif", "hiddenchars", "redact", "mcpcheck", "harclean", "agentperms", "keycheck", "trackleak",
+  "json", "base64", "jwt", "regex", "uuid", "urlcodec", "timestamp", "qr", "cron", "chmod", "cidr", "alternatives", "aicrawlers", "actionscheck", "dmarc", "pqcheck", "tfsecrets", "headers",
+  "password", "hash", "fingerprint", "notes", "exif", "hiddenchars", "redact", "mcpcheck", "harclean", "agentperms", "keycheck", "trackleak", "hiddenprompt",
   "imgcompress", "whiteboard", "colorpicker",
   "pdfmerge", "pdfsplit", "pdfunlock", "pdfmeta", "img2pdf", "ocr",
   "units", "numbase", "csvjson", "salary", "sunmoon",

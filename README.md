@@ -8,12 +8,12 @@ Live site: [https://oply.dev](https://oply.dev)
 
 ![Oply home](docs/screenshot.png)
 
-## 63 tools
+## 67 tools
 
-- **Privacy (12):** Password generator, Hash generator, What my browser reveals, Temporary / local notes, Image EXIF viewer & stripper, Hidden character scanner, Image redactor, MCP config checker, HAR file sanitizer, Claude Code permissions checker, Key & certificate checker, Tracker leak finder.
+- **Privacy (13):** Password generator, Hash generator, What my browser reveals, Temporary / local notes, Image EXIF viewer & stripper, Hidden character scanner, Image redactor, MCP config checker, HAR file sanitizer, Claude Code permissions checker, Key & certificate checker, Tracker leak finder, Hidden page instruction finder.
 - **Images (3):** Image compressor & resizer, Simple whiteboard, Color picker & converter.
-- **PDF (4):** PDF merge, PDF split & extract, Images to PDF, Image to text OCR.
-- **Developer (17):** JSON formatter & validator, Base64 encoder / decoder, JWT decoder, Regex tester, UUID generator, URL encoder & parser, Unix timestamp converter, QR code generator, Cron expression explainer, chmod calculator, IPv4 subnet calculator, App alternatives finder, AI crawler robots.txt checker, GitHub Actions workflow checker, DMARC report viewer, Post-quantum key exchange checker, Terraform state secret finder.
+- **PDF (6):** PDF merge, PDF split & extract, Unlock PDF, PDF metadata remover, Images to PDF, Image to text OCR.
+- **Developer (18):** JSON formatter & validator, Base64 encoder / decoder, JWT decoder, Regex tester, UUID generator, URL encoder & parser, Unix timestamp converter, QR code generator, Cron expression explainer, chmod calculator, IPv4 subnet calculator, App alternatives finder, AI crawler robots.txt checker, GitHub Actions workflow checker, DMARC report viewer, Post-quantum key exchange checker, Terraform state secret finder, Security headers checker.
 - **Text (8):** Text diff, Markdown editor, Word & character counter, Case converter, Lorem ipsum generator, Sort & tidy lines, Slugify & text cleaner, Resume line checker.
 - **Converters (5):** Unit converter, Number base converter, CSV ↔ JSON converter, Pay period calculator, Sun & Moon calculator.
 - **Labs (11):** Load balancer lab, Cache lab, Consistent hashing lab, Tokenizer lab, TCP handshake lab, DNS resolution lab, Sorting race, Rate limiter lab, Raft election lab, Git branching lab, Bloom filter lab.
