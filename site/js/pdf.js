@@ -40,6 +40,63 @@ const pdfunlock = {
     };
   },
 };
+const pdfmeta = {
+  id: "pdfmeta",
+  name: "PDF metadata remover",
+  desc: "Inspect and remove PDF metadata before sharing.",
+  category: "PDF",
+  icon: "▧",
+  render(root) {
+    root.innerHTML = `<div class="stack"><div class="field"><label for="pdfmeta-file">Choose a PDF</label><input id="pdfmeta-file" type="file" accept="application/pdf,.pdf"></div><div class="output-head"><strong>Metadata</strong></div><div class="table-scroll"><table class="data-table"><tbody id="pdfmeta-output" role="status"><tr><td>Choose a PDF to inspect its metadata.</td></tr></tbody></table></div><div><button id="pdfmeta-run" class="button primary" disabled>Remove metadata</button></div><div id="pdfmeta-result" role="status"></div><p class="hint">Visible page text and EXIF inside embedded images are not changed.</p><div id="pdfmeta-error" class="error" role="status"></div></div>`;
+    let file, pdf, sequence = 0;
+    const output = $(root, "#pdfmeta-output"), run = $(root, "#pdfmeta-run"), error = $(root, "#pdfmeta-error"), result = $(root, "#pdfmeta-result");
+    $(root, "#pdfmeta-file").onchange = async (e) => {
+      const current = ++sequence;
+      file = e.target.files[0]; pdf = null; run.disabled = true; error.textContent = ""; result.textContent = "";
+      output.innerHTML = "<tr><td>Choose a PDF to inspect its metadata.</td></tr>";
+      if (!file) return;
+      try {
+        const { PDFDocument, PDFName } = await lib();
+        const loaded = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+        if (current !== sequence) return;
+        pdf = loaded;
+        const fields = [["Title", pdf.getTitle()], ["Author", pdf.getAuthor()], ["Subject", pdf.getSubject()], ["Keywords", pdf.getKeywords()], ["Creator", pdf.getCreator()], ["Producer", pdf.getProducer()], ["CreationDate", pdf.getCreationDate()], ["ModDate", pdf.getModificationDate()]];
+        const found = fields.filter(([, value]) => value !== undefined && value !== null && value !== "");
+        const xmp = pdf.catalog.has(PDFName.of("Metadata"));
+        output.innerHTML = (found.length || xmp ? found.map(([key, value]) => `<tr><th scope="row">${esc(key)}</th><td>${esc(String(value))}</td></tr>`).join("") : '<tr><td>No metadata found.</td></tr>') + `<tr><th scope="row">XMP metadata</th><td>${xmp ? "Present" : "Not present"}</td></tr>`;
+        run.disabled = false;
+      } catch (e) {
+        if (current !== sequence) return;
+        output.innerHTML = "<tr><td>Could not inspect this PDF.</td></tr>";
+        error.textContent = /encrypt/i.test(e.message || "") ? "This PDF is encrypted. Use the Unlock PDF tool first." : "Could not read this PDF. Check that it is valid.";
+      }
+    };
+    run.onclick = async () => {
+      if (!pdf || !file) return;
+      const current = sequence, source = pdf, name = file.name;
+      run.disabled = true; error.textContent = ""; result.textContent = "Removing metadata…";
+      try {
+        const { PDFDocument, PDFName, PDFRef } = await lib();
+        const info = source.context.trailerInfo.Info, metadata = source.catalog.get(PDFName.of("Metadata"));
+        if (info instanceof PDFRef) source.context.delete(info);
+        if (metadata instanceof PDFRef) source.context.delete(metadata);
+        delete source.context.trailerInfo.Info;
+        source.catalog.delete(PDFName.of("Metadata"));
+        const bytes = await source.save({ useObjectStreams: true });
+        const checked = await PDFDocument.load(bytes, { updateMetadata: false });
+        if (checked.context.trailerInfo.Info || checked.catalog.has(PDFName.of("Metadata"))) throw Error("Metadata remains");
+        if (current !== sequence) return;
+        result.innerHTML = 'Metadata removed. <button class="button small" id="pdfmeta-download">Download cleaned PDF</button>';
+        $(root, "#pdfmeta-download").onclick = () => download(bytes, `${name.replace(/\.pdf$/i, "")}-clean.pdf`, "application/pdf");
+      } catch (e) {
+        if (current !== sequence) return;
+        result.textContent = "No PDF created."; error.textContent = "Could not remove metadata from this PDF.";
+      } finally {
+        if (current === sequence) run.disabled = false;
+      }
+    };
+  },
+};
 const pdfmerge = {
   id: "pdfmerge",
   name: "PDF merge",
@@ -292,4 +349,4 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, pdfunlock, img2pdf, ocr];
+export const pdfTools = [pdfmerge, pdfsplit, pdfunlock, pdfmeta, img2pdf, ocr];

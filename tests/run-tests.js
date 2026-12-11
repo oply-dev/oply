@@ -358,6 +358,22 @@ t('pdfunlock', async p => {
 });
 t('pdfmerge', async p => { await p.setInputFiles('#pdfmerge-files',[path.join(FX,'a.pdf'),path.join(FX,'b.pdf')]); const [d]=await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfmerge-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfmerge-result'),'5'); if(d){await d.saveAs('/tmp/merged.pdf'); has(fs.readFileSync('/tmp/merged.pdf','latin1').slice(0,5),'%PDF');} });
 t('pdfsplit', async p => { await p.setInputFiles('#pdfsplit-file', path.join(FX,'a.pdf')); await fill(p,'pdfsplit-ranges','1-2'); await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfsplit-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfsplit-result'),'2'); });
+t('pdfmeta', async p => {
+  const requests = []; const origin = new URL(p.url()).origin;
+  const onRequest = req => { if (new URL(req.url()).origin !== origin) requests.push(req.url()); }; p.on('request', onRequest);
+  await p.setInputFiles('#pdfmeta-file', path.join(FX, 'meta.pdf')); await p.waitForFunction(() => !document.querySelector('#pdfmeta-run').disabled);
+  has(await txt(p, 'pdfmeta-output'), 'Test Author'); has(await txt(p, 'pdfmeta-output'), 'Present');
+  await click(p, 'pdfmeta-run'); await p.waitForSelector('#pdfmeta-download');
+  const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'pdfmeta-download')]); eq(d.suggestedFilename(), 'meta-clean.pdf');
+  const f = '/tmp/meta-clean.pdf'; await d.saveAs(f);
+  const { PDFDocument, PDFName } = require('../site/vendor/pdf-lib.min.js');
+  const original = await PDFDocument.load(fs.readFileSync(path.join(FX, 'meta.pdf')), { updateMetadata: false });
+  const clean = await PDFDocument.load(fs.readFileSync(f), { updateMetadata: false });
+  if (clean.context.trailerInfo.Info || clean.catalog.has(PDFName.of('Metadata'))) throw Error('metadata remains');
+  eq(clean.getPageCount(), original.getPageCount(), 'page count');
+  await p.setInputFiles('#pdfmeta-file', f); await p.waitForFunction(() => !document.querySelector('#pdfmeta-run').disabled);
+  has(await txt(p, 'pdfmeta-output'), 'No metadata found'); eq(requests.length, 0, 'external requests'); p.off('request', onRequest);
+});
 t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });
 t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')); await click(p,'ocr-run'); await p.waitForFunction(()=>/hello/i.test((document.getElementById('ocr-output').value||document.getElementById('ocr-output').textContent)),null,{timeout:90000}); has((await txt(p,'ocr-output')).toUpperCase(),'POCKET'); });
 t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });
