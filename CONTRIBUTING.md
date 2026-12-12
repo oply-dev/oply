@@ -29,3 +29,13 @@ npm test
 ```
 
 Please run the tests before you open a pull request.
+
+## Adding a tool
+
+1. Add the tool object `{ id, name, desc, category, icon, render(root) }` to the matching module under `site/js/` and include it in that module's exported array. Existing modules cover text, developer, privacy, images, PDF, converters, labs, motion and extras. If you create a module, add its loader and exported-array name to `loaders` in `site/js/app.js`.
+2. Add a matching entry to `TOOLS` in `site/js/tools.js`. The home page, search, command palette and 3D belt use this catalogue; keep its `id`, name, description and category consistent with the tool object and choose a 1–4 character tile glyph.
+3. To add a category, add its display name to `CATEGORIES` in `site/js/tools.js`, its `data-cat` colour rules and CSS custom properties in `site/css/app.css`, and any category-specific presentation needed by the home page.
+4. Build the interface with the shared helpers in `site/js/common.js`. If `render(root)` registers listeners, timers, observers or other resources, return a cleanup function; `route()` calls the previous view's cleanup before rendering the next route.
+5. Add a Playwright case in `tests/run-tests.js` and run `npm test`. The suite also checks that the catalogue and lazily loaded tool modules agree.
+
+Tools run entirely in the browser: no uploads, remote APIs, tracking or new outbound site links. Record every new bundled dependency in `THIRD_PARTY_LICENSES.txt`; only permissive licenses such as MIT, Apache-2.0 and BSD are accepted.
