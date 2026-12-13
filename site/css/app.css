@@ -999,3 +999,5 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .leak-words { min-block-size: 5.5rem; }
 .leak-sub { margin: var(--s-4, 16px) 0 var(--s-2, 8px); font-size: var(--t-sm); }
 .leak-parties th[scope="col"]:nth-child(3), .leak-parties th[scope="col"]:nth-child(4) { inline-size: 6rem; }
+
+.headers-score { font-size: var(--t-xl); font-weight: 700; }
