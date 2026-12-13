@@ -466,6 +466,7 @@ t('pdfwatermark', async p => {
     await p.waitForSelector('#pdfwatermark-run:enabled');
     eq(await txt(p, 'pdfwatermark-error'), '', 'cached PDF library after an offline reload');
   }
+});
 t('pdfmeta', async p => {
   const requests = []; const origin = new URL(p.url()).origin;
   const onRequest = req => { if (new URL(req.url()).origin !== origin) requests.push(req.url()); }; p.on('request', onRequest);
