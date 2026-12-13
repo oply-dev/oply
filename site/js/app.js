@@ -43,6 +43,7 @@ const bundledLibraries = {
   pdfunlock: "qpdf-wasm and qpdf (Apache-2.0)",
   pdfmerge: "pdf-lib (MIT)",
   pdfsplit: "pdf-lib (MIT)",
+  pdfwatermark: "pdf-lib (MIT)",
   img2pdf: "pdf-lib (MIT)",
   qr: "qrcode-generator (MIT)",
 };

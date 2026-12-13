@@ -2,10 +2,9 @@
 //
 // The site's own files are fetched from the network first, so a new deploy is
 // picked up on the next online visit and nothing ever goes stale. The cache is
-// only the fallback. The heavy engines under vendor/ (PDF, OCR) never change,
-// so they are served from the cache once a tool has used them. This includes
-// the qpdf worker modules and wasm under vendor/qpdf/.
-const SHELL = "oply-shell-v7";
+// only the fallback. Cache pdf-lib at install so Watermark PDF can open
+// offline even on first use. The larger qpdf and OCR engines cache on demand.
+const SHELL = "oply-shell-v8";
 const VENDOR = "oply-vendor-v1";
 const FILES = [
   "./",
@@ -43,10 +42,10 @@ const FILES = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(SHELL)
-      .then((cache) => Promise.all(FILES.map((file) => cache.add(file).catch(() => {}))))
-      .then(() => self.skipWaiting()),
+    Promise.all([
+      caches.open(SHELL).then((cache) => Promise.all(FILES.map((file) => cache.add(file).catch(() => {})))),
+      caches.open(VENDOR).then((cache) => cache.add("vendor/pdf-lib.min.js")).catch(() => {}),
+    ]).then(() => self.skipWaiting()),
   );
 });
 

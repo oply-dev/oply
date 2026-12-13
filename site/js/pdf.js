@@ -1,4 +1,4 @@
-import { $, esc, loadScript, download, copyButton } from "./common.js";
+import { $, esc, loadScript, download, copyButton, io, pane } from "./common.js";
 const lib = () => loadScript("vendor/pdf-lib.min.js", "PDFLib");
 const pdfunlock = {
   id: "pdfunlock",
@@ -243,6 +243,122 @@ const pdfsplit = {
     };
   },
 };
+function drawWatermark(page, text, { font, size, color, opacity, rotate, tiled }) {
+  const { x, y, width, height } = page.getCropBox();
+  const radians = rotate.angle * Math.PI / 180;
+  const cos = Math.cos(radians), sin = Math.sin(radians);
+  const w = font.widthOfTextAtSize(text, size);
+  const h = font.heightAtSize(size, { descender: false });
+  const spanX = Math.abs(w * cos) + Math.abs(h * sin);
+  const spanY = Math.abs(w * sin) + Math.abs(h * cos);
+  // Fit whole stamps in a grid, limiting the work on oversized pages.
+  const cells = (space, span) => tiled ? Math.min(20, Math.max(2, Math.floor(space / (span + size)))) : 1;
+  const cols = cells(width, spanX), rows = cells(height, spanY);
+  const dx = width / cols, dy = height / rows;
+  const scale = Math.min(1, 0.9 * dx / spanX, 0.9 * dy / spanY);
+  // drawText starts on the baseline. Rotate its offset from the center too.
+  const left = x + dx / 2 - scale * (w * cos - h * sin) / 2;
+  const bottom = y + dy / 2 - scale * (w * sin + h * cos) / 2;
+  for (let row = 0; row < rows; row++)
+    for (let col = 0; col < cols; col++)
+      page.drawText(text, {
+        x: left + col * dx, y: bottom + row * dy,
+        font, size: size * scale, color, opacity, rotate,
+      });
+}
+const pdfwatermark = {
+  id: "pdfwatermark",
+  name: "Watermark PDF",
+  desc: "Add a centered or tiled text watermark to selected PDF pages.",
+  category: "PDF",
+  icon: "Aa",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "PDF and text",
+        body: `<div class="field"><label for="pdfwatermark-file">Choose a PDF</label><input id="pdfwatermark-file" type="file" accept="application/pdf,.pdf"></div>
+          <div class="field"><label for="pdfwatermark-text">Watermark text</label><input id="pdfwatermark-text" placeholder="e.g. DRAFT" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="pdfwatermark-ranges">Pages to watermark (blank for all)</label><input id="pdfwatermark-ranges" placeholder="e.g. 1-3,5"></div>`,
+        foot: '<p class="hint">A watermark can be removed with a PDF editor.</p>',
+      }),
+      pane("out", {
+        title: "Watermark settings",
+        body: `<div class="grid-three">
+            <div class="field"><label for="pdfwatermark-size">Size (pt)</label><input id="pdfwatermark-size" type="number" min="6" max="288" value="48" required></div>
+            <div class="field"><label for="pdfwatermark-opacity">Opacity (%)</label><input id="pdfwatermark-opacity" type="number" min="1" max="100" value="25" required></div>
+            <div class="field"><label for="pdfwatermark-angle">Angle (°)</label><input id="pdfwatermark-angle" type="number" min="-360" max="360" value="45" required></div>
+          </div>
+          <div class="row">
+            <div class="field grow"><label for="pdfwatermark-position">Position</label><select id="pdfwatermark-position"><option value="center">Center</option><option value="tiled">Tiled</option></select></div>
+            <div class="field"><label for="pdfwatermark-color">Color</label><input id="pdfwatermark-color" type="color" value="#000000"></div>
+          </div>
+          <span class="hint">Text shrinks to fit each page or tile.</span>
+          <div id="pdfwatermark-result" role="status"></div>
+          <div id="pdfwatermark-error" class="error" role="alert"></div>`,
+        foot: `<button id="pdfwatermark-run" class="button primary" disabled>Watermark PDF</button>
+          <button id="pdfwatermark-download" class="button" hidden>Download PDF</button>`,
+      }),
+    );
+    const panel = $(root, ".io");
+    const field = (name) => $(panel, "#pdfwatermark-" + name);
+    const run = field("run"), save = field("download"), result = field("result"), error = field("error");
+    const inputs = panel.querySelectorAll("input, select");
+    panel.oninput = () => {
+      result.textContent = error.textContent = "";
+      save.hidden = true;
+      save.onclick = null;
+    };
+    // Load the bundled engine before processing any user data.
+    const engine = lib();
+    engine.then(() => { run.disabled = false; }).catch(() => {
+      panel.oninput = null;
+      error.textContent = "Could not load the PDF library. Reopen this tool when online.";
+    });
+    run.onclick = async () => {
+      const file = field("file").files[0], text = field("text").value.trim();
+      if (!file || !text) {
+        error.textContent = !file ? "Choose a PDF first." : "Enter watermark text.";
+        return;
+      }
+      for (const input of inputs) if (!input.reportValidity()) return;
+      run.disabled = true;
+      save.hidden = true;
+      inputs.forEach((input) => { input.disabled = true; });
+      error.textContent = "";
+      result.textContent = "Watermarking pages…";
+      try {
+        const { PDFDocument, StandardFonts, rgb, degrees } = await engine;
+        const pdf = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+        const count = pdf.getPageCount();
+        if (!count) throw Error("Empty PDF");
+        const indices = parseRanges(field("ranges").value, count);
+        const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+        const size = field("size").valueAsNumber, angle = field("angle").valueAsNumber;
+        const opacity = field("opacity").valueAsNumber / 100;
+        const channels = field("color").value.slice(1).match(/../g);
+        const color = rgb(...channels.map((hex) => parseInt(hex, 16) / 255));
+        const tiled = field("position").value === "tiled";
+        for (const i of indices) {
+          const page = pdf.getPage(i);
+          const rotate = degrees(angle + page.getRotation().angle);
+          drawWatermark(page, text, { font, size, color, opacity, rotate, tiled });
+        }
+        const bytes = await pdf.save();
+        result.textContent = `Watermarked ${indices.length} of ${count} page${count === 1 ? "" : "s"}.`;
+        save.onclick = () => download(bytes, `${file.name.replace(/\.pdf$/i, "")}-watermarked.pdf`, "application/pdf");
+        save.hidden = false;
+      } catch (e) {
+        result.textContent = "No PDF created.";
+        error.textContent = /^(Use ranges|Pages must)/.test(e.message) ? e.message
+          : /WinAnsi/.test(e.message) ? "Helvetica cannot display some of these characters. Try different text."
+          : "Could not watermark this PDF. Check that it is valid and not password-protected.";
+      } finally {
+        inputs.forEach((input) => { input.disabled = false; });
+        run.disabled = false;
+      }
+    };
+  },
+};
 const img2pdf = {
   id: "img2pdf",
   name: "Images to PDF",
@@ -349,4 +465,4 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, pdfunlock, pdfmeta, img2pdf, ocr];
+export const pdfTools = [pdfmerge, pdfsplit, pdfwatermark, pdfunlock, pdfmeta, img2pdf, ocr];

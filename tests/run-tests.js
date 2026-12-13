@@ -419,6 +419,47 @@ t('pdfunlock', async p => {
 });
 t('pdfmerge', async p => { await p.setInputFiles('#pdfmerge-files',[path.join(FX,'a.pdf'),path.join(FX,'b.pdf')]); const [d]=await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfmerge-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfmerge-result'),'5'); if(d){await d.saveAs('/tmp/merged.pdf'); has(fs.readFileSync('/tmp/merged.pdf','latin1').slice(0,5),'%PDF');} });
 t('pdfsplit', async p => { await p.setInputFiles('#pdfsplit-file', path.join(FX,'a.pdf')); await fill(p,'pdfsplit-ranges','1-2'); await Promise.all([p.waitForEvent('download').catch(()=>null), click(p,'pdfsplit-run')]); await p.waitForTimeout(800); has(await txt(p,'pdfsplit-result'),'2'); });
+t('pdfwatermark', async p => {
+  const { PDFDocument, PDFArray, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
+  await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await p.context().setOffline(true);
+  await p.reload();
+  await p.waitForSelector('#pdfwatermark-run:enabled');
+  eq(await val(p, 'pdfwatermark-opacity'), '25');
+  eq(await val(p, 'pdfwatermark-angle'), '45');
+  const requests = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+  await p.setInputFiles('#pdfwatermark-file', path.join(FX, 'a.pdf'));
+  await fill(p, 'pdfwatermark-text', 'DRAFT');
+  async function watermark() {
+    await click(p, 'pdfwatermark-run');
+    const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'pdfwatermark-download')]);
+    eq(d.suggestedFilename(), 'a-watermarked.pdf');
+    const bytes = fs.readFileSync(await d.path());
+    eq(bytes.toString('ascii', 0, 4), '%PDF');
+    const pdf = await PDFDocument.load(bytes);
+    eq(pdf.getPageCount(), 3, 'all pages retained');
+    return pdf.getPages().map(page => {
+      const contents = page.node.Contents();
+      const streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+      const ops = streams.map(s => Buffer.from(decodePDFRawStream(pdf.context.lookup(s)).decode()).toString('latin1')).join('');
+      return (ops.match(/<4452414654> Tj/g) || []).length; // DRAFT in Helvetica Bold
+    });
+  }
+  eq((await watermark()).join(','), '1,1,1', 'one stamp per page');
+  has(await txt(p, 'pdfwatermark-result'), '3 of 3 pages');
+  await fill(p, 'pdfwatermark-ranges', '4');
+  await click(p, 'pdfwatermark-run');
+  await p.waitForSelector('#pdfwatermark-error:not(:empty)');
+  has(await txt(p, 'pdfwatermark-error'), 'between 1 and 3');
+  eq(await p.isVisible('#pdfwatermark-download'), false, 'previous download cleared');
+  await fill(p, 'pdfwatermark-ranges', '1-2,2');
+  await p.selectOption('#pdfwatermark-position', 'tiled');
+  const [first, second, third] = await watermark();
+  eq(first > 1 && second === first && third === 0, true, 'tile only selected pages once');
+  has(await txt(p, 'pdfwatermark-result'), '2 of 3 pages');
+  eq(requests.length, 0, 'network requests while watermarking');
+});
 t('pdfmeta', async p => {
   const requests = []; const origin = new URL(p.url()).origin;
   const onRequest = req => { if (new URL(req.url()).origin !== origin) requests.push(req.url()); }; p.on('request', onRequest);
