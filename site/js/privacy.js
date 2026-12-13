@@ -94,7 +94,7 @@ const password = {
   },
 };
 // MD5 works on bytes so text and files use the same implementation.
-function md5(bytes) {
+export function md5(bytes) {
   const n = bytes.length,
     total = ((n + 9 + 63) >> 6) << 6,
     b = new Uint8Array(total);

@@ -33,6 +33,7 @@ const loaders = {
   motion: () => import("./motion.js").then((m) => m.motionTools),
   extras: () => import("./extras.js").then((m) => m.extraTools),
   more: () => import("./more.js").then((m) => m.moreTools),
+  more2: () => import("./more2.js").then((m) => m.more2Tools),
 };
 const loadTool = async (tool) => {
   const list = await loaders[tool.module]();
@@ -42,6 +43,7 @@ const loadTool = async (tool) => {
 
 const bundledLibraries = {
   ocr: "tesseract.js (Apache-2.0); tesseract.js-core (Apache-2.0); English language data (Apache-2.0)",
+  pdfunlock: "qpdf-wasm and qpdf (Apache-2.0)",
   pdfmerge: "pdf-lib (MIT)",
   pdfsplit: "pdf-lib (MIT)",
   pdfwatermark: "pdf-lib (MIT)",
@@ -513,7 +515,7 @@ function licenses() {
     <header class="tool-header"><span class="tile tile--xl tile--ghost" data-len="3" aria-hidden="true">mit</span><div><h1 tabindex="-1">Open source licenses</h1><p>Oply and its bundled components.</p></div></header>
     <div class="tool-panel stack">
       <section><h2>Oply: MIT License</h2><p>Oply's code may be used, copied, modified, distributed, sublicensed, and sold. Include the copyright and permission notice in copies or substantial portions. The software is provided without warranty. Read the <a href="LICENSE">full MIT License</a>.</p></section>
-      <section><h2>Bundled third-party components</h2><div class="table-scroll"><table class="data-table"><thead><tr><th scope="col">Component</th><th scope="col">License</th></tr></thead><tbody><tr><td>pdf-lib 1.17.1</td><td>MIT</td></tr><tr><td>qrcode-generator 2.0.4</td><td>MIT</td></tr><tr><td>tesseract.js 7.0.0</td><td>Apache-2.0</td></tr><tr><td>tesseract.js-core 7.0.0</td><td>Apache-2.0</td></tr><tr><td>English language data</td><td>Apache-2.0</td></tr><tr><td>Bricolage Grotesque (display font)</td><td>OFL-1.1</td></tr></tbody></table></div></section>
+      <section><h2>Bundled third-party components</h2><div class="table-scroll"><table class="data-table"><thead><tr><th scope="col">Component</th><th scope="col">License</th></tr></thead><tbody><tr><td>pdf-lib 1.17.1</td><td>MIT</td></tr><tr><td>qpdf-wasm 1.1.0 and qpdf 12.4.2</td><td>Apache-2.0</td></tr><tr><td>qrcode-generator 2.0.4</td><td>MIT</td></tr><tr><td>tesseract.js 7.0.0</td><td>Apache-2.0</td></tr><tr><td>tesseract.js-core 7.0.0</td><td>Apache-2.0</td></tr><tr><td>English language data</td><td>Apache-2.0</td></tr><tr><td>Bricolage Grotesque (display font)</td><td>OFL-1.1</td></tr></tbody></table></div></section>
       <section><h2>Third-party license texts</h2><p>Also available as <a href="THIRD_PARTY_LICENSES.txt">THIRD_PARTY_LICENSES.txt</a>.</p><pre class="license-text" aria-live="polite" tabindex="0">Loading license texts…</pre></section>
     </div>
   </div>`;

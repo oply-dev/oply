@@ -5,6 +5,7 @@
 // key exchange checker.
 // All of them run on this device only. Nothing is uploaded or stored.
 import { $, esc, io, pane, copyButton, clearButton, download, fmt, toast } from "./common.js";
+import { md5 } from "./privacy.js";
 
 // ── Hidden character scanner ────────────────────────────────────────────────
 // Finds text that a reviewer cannot see but a program or a language model
@@ -3701,4 +3702,711 @@ const pqcheck = {
   },
 };
 
-export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck, agentperms, dmarc, keycheck, pqcheck];
+// ── Terraform state secret finder ──────────────────────────────────────────
+// Reads a terraform.tfstate file (format 4, and the old format 3), or the
+// JSON from `terraform show -json` for a state or a saved plan, and lists
+// every value that is a password, key or token: values Terraform marks
+// sensitive, fields that providers document as secret, and known token
+// formats anywhere. The result is a rotation list. Nothing is sent anywhere.
+
+const MAX_TF = 50 * 1048576;
+// [resource type, attribute path, what it is, how to replace it]
+const TF_RULES = [
+  [/^aws_iam_access_key$/, /^(ses_smtp_password_v4|encrypted_ses_smtp_password_v4)$/, "SES SMTP password (made from the secret key)", "It stops working when you replace the access key it was made from; update the mail servers that use it."],
+  [/^aws_iam_access_key$/, /^(secret|encrypted_secret)$/, "AWS secret access key", "Create a second access key for the IAM user, move every user of the key to it, then deactivate and delete the old key. Better: replace the user with a role."],
+  [/^aws_iam_user_login_profile$/, /^(password|encrypted_password)$/, "AWS console password", "Reset the user's console password and require a change at next sign-in."],
+  [/^aws_(db_instance|rds_cluster|docdb_cluster|neptune_cluster|redshift_cluster|redshiftserverless_namespace|lightsail_database|dms_endpoint|mq_broker|opensearch_domain|elasticsearch_domain|memorydb_user|elasticache_user|elasticache_replication_group)$/, /(^|\.)(password|master_password|master_user_password|admin_user_password|auth_token|passwords(\.\d+)?|master_user_options.*password)$/, "Database password", "Set a new master password (for RDS, manage_master_user_password lets AWS keep it in Secrets Manager), then update the apps that use it."],
+  [/^aws_secretsmanager_secret_version$/, /^secret_(string|binary)/, "Secrets Manager value", "Rotate the credential at its source, then put a new secret version."],
+  [/^aws_ssm_parameter$/, /^value$/, "SSM parameter value", "Rotate the credential at its source, then update the parameter.", "sens"],
+  [/^aws_(key_pair|lightsail_key_pair)$/, /private_key|encrypted_private_key/, "SSH private key", "Create a new key pair, put the new public key on the servers and remove the old one."],
+  [/^tls_private_key$/, /^private_key_(pem|openssh|pem_pkcs8)$/, "Private key", "Make a new key (terraform apply -replace on this resource), re-issue anything signed with it and remove the old public key everywhere."],
+  [/^(tls_self_signed_cert|tls_locally_signed_cert|tls_cert_request)$/, /private_key_pem$/, "Private key", "Make a new key and certificate, then remove the old ones."],
+  [/^acme_certificate$/, /^(private_key_pem|certificate_p12|account_key_pem)$/, "Certificate private key", "Issue a new certificate with a new key and revoke the old certificate."],
+  [/^acme_registration$/, /^account_key_pem$/, "ACME account key", "Register a new ACME account key."],
+  [/^random_password$/, /^(result|bcrypt_hash)$/, "Generated password", "Make a new value (terraform apply -replace on this resource) and update everything that uses it."],
+  [/^random_string$/, /^result$/, "Generated string (often used as a password)", "If it is used as a password, make a new value (apply -replace) and update what uses it.", "sens"],
+  [/^google_service_account_key$/, /^private_key$/, "Google service account key", "Create a new key, move users to it, then delete the old key. Better: Workload Identity Federation."],
+  [/^google_sql_user$/, /^password$/, "Cloud SQL password", "Set a new password for the database user."],
+  [/^azuread_(application_password|service_principal_password)$/, /^value$/, "Azure client secret", "Add a new client secret, move the app to it, then delete the old secret."],
+  [/^azurerm_key_vault_secret$/, /^value$/, "Key Vault secret value", "Rotate the credential at its source and add a new secret version."],
+  [/^azurerm_(?!kubernetes_cluster$)/, /(^|\.)((primary|secondary)_(access_key|connection_string|blob_connection_string|key|shared_key|read_key|write_key)|administrator_login_password|admin_password|client_secret|access_key|sas|connection_string)$/, "Azure key or password", "Regenerate the key (most Azure keys have a primary and a secondary, so switch users to one while you regenerate the other) or reset the password."],
+  [/^(google_container_cluster|digitalocean_kubernetes_cluster|azurerm_kubernetes_cluster)$/, /(^|\.)(kube_(admin_)?config_raw|raw_config|client_key|token|password)$/, "Kubernetes cluster credential", "Rotate the cluster credentials and re-issue kubeconfig files."],
+  [/^(kubernetes_secret|kubernetes_secret_v1)$/, /^(data|binary_data)\./, "Kubernetes Secret", "Rotate the credential at its source, then update the Secret and restart the pods that read it."],
+  [/^github_(actions|actions_organization|actions_environment|dependabot|codespaces)_secret$/, /^(plaintext_value|encrypted_value)$/, "GitHub Actions secret", "Rotate the credential at its source, then update the repository secret."],
+  [/^tfe_(team_token|organization_token|agent_token|audit_trail_token|user_token)$/, /^token$/, "HCP Terraform / TFE API token", "Delete and create the token again in HCP Terraform or Terraform Enterprise, then update where it is used."],
+  [/^tfe_variable$/, /^value$/, "HCP Terraform variable value", "Rotate the credential at its source, then update the workspace variable.", "sens"],
+  [/^vault_/, /(^|\.)(client_token|secret_id|wrapping_token|wrapping_accessor|token|data_json|password)$|^data\./, "Vault secret or token", "Revoke the token or secret ID in Vault and issue a new one."],
+  [/^cloudflare_(api_token|account_token)$/, /^value$/, "Cloudflare API token", "Roll the token in the Cloudflare dashboard (My Profile › API Tokens)."],
+  [/^datadog_(api_key|application_key)$/, /^key$/, "Datadog key", "Create a new key in Datadog, move users to it, then revoke the old key."],
+  [/^(postgresql_role|mysql_user|mongodbatlas_database_user)$/, /^password$/, "Database user password", "Set a new password for the database user."],
+];
+const TF_NAME = /(^|_)(password|passwd|passphrase|secret|token|private_key|access_key|secret_key|api_key|apikey|auth_key|master_key|account_key|client_key|connection_string|credentials?|kube_?config|bcrypt_hash|shared_key|sas_token|webhook_url|license_key)s?$/;
+const tfNamed = (n) => TF_NAME.test(n) && (!TF_NOT_SECRET.test(n) || /webhook_url$/.test(n));
+const TF_NOT_SECRET = /(_arn|_id|_ids|_name|_names|_length|_version|_versions|_rotation|_rotation_days|_type|_enabled|_policy|_expiration|_expiry|_ttl|_count|_prefix|_path|_url|_uri|_hint|_algorithm|_format|_wo|_wo_version|_reset_required|_length_bits)$/;
+const tfNorm = (name) => String(name).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[-.\s]/g, "_").toLowerCase();
+const URL_CRED = /[a-z][a-z0-9+.-]{0,30}:\/\/[^\/\s:@"']{1,256}:([^@\s\/"']{3,256})@/gi;
+const TF_FORMATS = [...SECRET_FORMATS, ...MORE_FORMATS];
+const TF_ADVICE = {
+  "AWS access key": "Deactivate and delete the AWS access key after moving its users to a new one.",
+  "GitHub token": "Revoke the token in GitHub (Settings › Developer settings) and make a new, narrower one.",
+  "Private key": "Make a new key pair and remove the old public key everywhere.",
+  "Stripe key": "Roll the key in the Stripe dashboard.",
+  "Password in a connection URL": "Change the database or service password and update the connection string.",
+};
+
+// "password", ["data","API_TOKEN"], ["master_user_options",0,"pw"] → "data.API_TOKEN"
+const tfPath = (path) => path.map((p) => (typeof p === "number" ? `[${p}]` : p)).join(".").replace(/\.\[/g, "[");
+
+// Terraform keeps sensitive paths as [[{type:"get_attr",value:"password"}], …].
+function sensitiveMirror(paths) {
+  const mirror = {};
+  if (Array.isArray(paths) && paths.length && !Array.isArray(paths[0]) && paths[0] && typeof paths[0] === "object") paths = [paths];
+  for (const path of Array.isArray(paths) ? paths : []) {
+    if (!Array.isArray(path) || !path.length) continue;
+    let node = mirror;
+    const steps = path.map((s) => (s && typeof s === "object" ? (s.value && typeof s.value === "object" ? s.value.value : s.value) : s));
+    steps.forEach((step, i) => {
+      if (node === true) return;
+      const k = String(step);
+      if (i === steps.length - 1) node[k] = true;
+      else node = node[k] = node[k] === true ? true : (node[k] && typeof node[k] === "object" ? node[k] : {});
+    });
+  }
+  return mirror;
+}
+const sensAt = (mirror, key) => (mirror === true ? true : mirror && typeof mirror === "object" ? mirror[String(key)] : undefined);
+
+function tfFormats(value) {
+  const out = [];
+  for (const [re, label] of TF_FORMATS) for (const m of value.matchAll(re)) out.push({ value: m[0], label });
+  for (const m of value.matchAll(JWT)) if (!out.some((x) => x.value.includes(m[0]))) out.push({ value: m[0], label: "JWT" });
+  for (const m of value.matchAll(URL_CRED)) if (!/^(\*+|x+|\$\{.*|<.*>|password|pass|secret)$/i.test(m[1])) out.push({ value: m[1], label: "Password in a connection URL" });
+  return out;
+}
+
+export function findTfSecrets(text) {
+  let doc;
+  try { doc = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch (e) { return { error: "This is not JSON. Open a terraform.tfstate file, or paste the output of terraform show -json." }; }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { error: "This JSON is not a Terraform state or plan." };
+  const out = { kind: "", tfVersion: doc.terraform_version || "", serial: doc.serial ?? null, lineage: doc.lineage || "", resources: 0, outputs: 0, findings: [] };
+  const seenRes = new Set();
+  const seenOut = new Set();
+  const byValue = new Map();
+  let adds = 0;
+  const add = (f) => {
+    adds++;
+    const key = f.value;
+    const seen = byValue.get(key);
+    if (seen) { const where = `${f.address}${f.attr ? " " + f.attr : ""}`; if ((seen.address !== f.address || seen.attr !== f.attr) && !seen.also.includes(where)) seen.also.push(where); if (f.rank > seen.rank) Object.assign(seen, { sev: f.sev, label: f.label, rotate: f.rotate, rank: f.rank }); for (const w of f.why) if (!seen.why.includes(w)) seen.why.push(w); return; }
+    const g = { ...f, also: [] };
+    byValue.set(key, g);
+    out.findings.push(g);
+  };
+  // One leaf value: decide whether it is a secret.
+  const leaf = (value, ctx, path, sens, hint = "") => {
+    if (typeof value !== "string") return;
+    const v = value.trim();
+    if (v.length < 4 || /^(true|false|null|none|redacted|\*+|•+)$/i.test(v) || /^arn:aws/.test(v)) return;
+    const attr = tfPath(path);
+    const names = path.filter((p) => typeof p === "string").map(tfNorm);
+    const last = tfNorm(hint) || names[names.length - 1] || tfNorm(ctx.name || "");
+    const rule = ctx.type ? TF_RULES.find(([t, a]) => t.test(ctx.type) && a.test(attr)) : null;
+    const fmts = tfFormats(v);
+    const named = !!last && tfNamed(last) && (!/^(https?:\/\/[^@]*|projects\/[\w/-]+)$/.test(v) || /webhook_url$/.test(last));
+    if (!rule && !fmts.length && !sens && !named) return;
+    if (!rule && !fmts.length && !sens && (isPlaceholder(v) || v.length < 8)) return;
+    const why = [];
+    if (sens) why.push("Terraform marks it sensitive");
+    if (rule) why.push("known secret field");
+    else if (named) why.push(`secret-looking name (${hint || last})`);
+    for (const f of fmts) why.push(`looks like: ${f.label}`);
+    if (ctx.note) why.push(ctx.note);
+    const strong = (!!rule && (rule[4] !== "sens" || sens)) || fmts.length > 0 || (sens && named);
+    const label = rule ? rule[2] : fmts.length ? fmts[0].label : sens ? "Sensitive value" : "Secret-looking value";
+    const rotate = rule ? rule[3] : (fmts.length && TF_ADVICE[fmts[0].label]) || "Change it where it was issued, then update the Terraform variable or let Terraform make a new one (apply -replace).";
+    const sev = strong ? "high" : "medium";
+    const exposed = fmts.find((f) => f.label === "Password in a connection URL");
+    add({ address: ctx.address, attr, value: exposed ? exposed.value : v, masked: maskSecret(exposed ? exposed.value : v), label, why, rotate, sev, rank: strong ? 2 : 1, data: !!ctx.data });
+  };
+  const walk = (value, ctx, path, mirror, depth = 0, hint = "") => {
+    if (depth > 40 || value === null || value === undefined) return;
+    const sens = mirror === true;
+    if (typeof value === "string") {
+      // JSON inside a string (secret_string, data_json, a key file): look inside too.
+      if (/^\s*[{[]/.test(value) && value.length < 1048576) { try { const inner = JSON.parse(value); if (inner && typeof inner === "object") { const before = adds; walk(inner, ctx, path, sens ? true : undefined, depth + 1); if (adds > before) return; } } catch (e) {} }
+      return leaf(value, ctx, path, sens, hint);
+    }
+    if (Array.isArray(value)) { value.forEach((x, i) => walk(x, ctx, [...path, i], sensAt(mirror, i) ?? (sens || undefined), depth + 1)); return; }
+    if (typeof value === "object") {
+      // { name: "DB_PASSWORD", value: "…" } is how ECS, Kubernetes env and Helm set[] keep settings.
+      const pairName = typeof value.name === "string" && typeof value.value === "string" ? value.name : "";
+      for (const [k, x] of Object.entries(value)) walk(x, ctx, [...path, k], sensAt(mirror, k) ?? (sens || undefined), depth + 1, k === "value" && pairName ? pairName : "");
+    }
+  };
+  const resource = (address, type, mode, values, mirror) => {
+    if (!seenRes.has(address)) { seenRes.add(address); out.resources++; }
+    walk(values, { address, type, data: mode === "data", note: mode === "data" ? "read by a data source and copied into state" : "" }, [], mirror);
+  };
+  const outputs = (obj, prefix = "output") => {
+    for (const [name, o] of Object.entries(obj || {})) {
+      if (!o || typeof o !== "object") continue;
+      if (!seenOut.has(name)) { seenOut.add(name); out.outputs++; }
+      const sens = o.sensitive === true || o.after_sensitive === true;
+      walk("value" in o ? o.value : o.after, { address: `${prefix}.${name}`, name, note: sens ? "" : "output not marked sensitive, so it is printed after every apply" }, [], sens ? true : undefined);
+    }
+  };
+  const moduleValues = (mod) => {
+    for (const r of mod?.resources || []) resource(r.address || `${r.type}.${r.name}`, r.type, r.mode, r.values, r.sensitive_values);
+    for (const c of mod?.child_modules || []) moduleValues(c);
+  };
+  if (Array.isArray(doc.resources) && Number(doc.version) >= 4) {
+    out.kind = `State file (format ${doc.version})`;
+    for (const r of doc.resources) {
+      if (!r || typeof r !== "object") continue;
+      const base = `${r.module ? r.module + "." : ""}${r.mode === "data" ? "data." : ""}${r.type}.${r.name}`;
+      for (const inst of r.instances || []) {
+        const key = inst.index_key;
+        const address = base + (key === undefined ? "" : typeof key === "number" ? `[${key}]` : `["${key}"]`);
+        resource(address, r.type, r.mode, inst.attributes ?? inst.attributes_flat, sensitiveMirror(inst.sensitive_attributes));
+      }
+    }
+    outputs(doc.outputs);
+  } else if (Array.isArray(doc.modules) && Number(doc.version) === 3) {
+    out.kind = "State file (format 3, Terraform 0.11 or older)";
+    for (const m of doc.modules) {
+      const prefix = (m.path || []).slice(1).map((p) => `module.${p}.`).join("");
+      for (const [addr, r] of Object.entries(m.resources || {})) {
+        const attrs = r?.primary?.attributes || {};
+        resource(prefix + addr, r?.type || addr.replace(/^data\./, "").split(".")[0], addr.startsWith("data.") ? "data" : "managed", attrs, undefined);
+      }
+      for (const [name, o] of Object.entries(m.outputs || {})) { out.outputs++; walk(o?.value, { address: `${prefix}output.${name}`, name, note: o?.sensitive ? "" : "output not marked sensitive, so it is printed after every apply" }, [], o?.sensitive ? true : undefined); }
+    }
+  } else if (doc.format_version && (doc.values || doc.planned_values || doc.resource_changes || doc.prior_state)) {
+    const plan = !!(doc.planned_values || doc.resource_changes);
+    out.kind = plan ? "Plan (terraform show -json)" : "State (terraform show -json)";
+    if (doc.values) { moduleValues(doc.values.root_module); outputs(doc.values.outputs); }
+    if (doc.prior_state?.values) { moduleValues(doc.prior_state.values.root_module); outputs(doc.prior_state.values.outputs); }
+    if (doc.planned_values) { moduleValues(doc.planned_values.root_module); outputs(doc.planned_values.outputs); }
+    for (const c of doc.resource_changes || []) {
+      if (!c?.change) continue;
+      for (const side of ["before", "after"]) if (c.change[side]) walk(c.change[side], { address: c.address, type: c.type, data: c.mode === "data" }, [], c.change[`${side}_sensitive`]);
+    }
+    for (const [name, o] of Object.entries(doc.output_changes || {})) walk(o?.after, { address: `output.${name}`, name, note: o?.after_sensitive === true ? "" : "output not marked sensitive, so it is printed after every apply" }, [], o?.after_sensitive === true ? true : undefined);
+    const confVars = doc.configuration?.root_module?.variables || {};
+    for (const [name, v] of Object.entries(doc.variables || {})) walk(v?.value, { address: `var.${name}`, name, note: "input variable value saved in the plan file" }, [], confVars[name]?.sensitive ? true : undefined);
+    for (const [name, v] of Object.entries(confVars)) if (v && "default" in v) walk(v.default, { address: `var.${name}`, name, note: "default value written in the .tf files" }, [], v.sensitive ? true : undefined);
+    // Literal values written into the configuration (provider blocks, resources).
+    const conf = (node, path, owner, depth = 0) => {
+      if (!node || typeof node !== "object" || depth > 30) return;
+      if (!Array.isArray(node) && typeof node.address === "string" && node.expressions) owner = { address: node.address, type: node.type || "" };
+      if (!Array.isArray(node) && "constant_value" in node && path.length) {
+        const attr = path.filter((p) => !/^(expressions|root_module|module_calls|module|resources|provider_config|\d+)$/.test(p) && !(owner.address && p === owner.address));
+        const name = owner.address ? attr.slice(-1) : attr;
+        walk(node.constant_value, { address: owner.address || "configuration", type: owner.type, note: "written as a literal in the .tf files" }, [name.join(".")], undefined);
+        return;
+      }
+      for (const [k, x] of Object.entries(node)) if (k !== "variables") conf(x, [...path, k], owner, depth + 1);
+    };
+    conf(doc.configuration, [], {});
+  } else if (doc.format_version && doc.terraform_version) {
+    out.kind = "State (terraform show -json)";
+  } else if ("encrypted_data" in doc || ("meta" in doc && "encryption_version" in doc)) return { error: "This state is encrypted (OpenTofu state encryption). Run tofu show -json and check that output instead." };
+  else return { error: "This JSON is not a Terraform state or plan. Open terraform.tfstate (or a .backup), or paste terraform show -json output." };
+  const order = { high: 0, medium: 1 };
+  out.findings.sort((a, b) => order[a.sev] - order[b.sev]);
+  return out;
+}
+
+export function tfRotationList(r, name = "terraform.tfstate") {
+  if (!r.findings.length) return "";
+  const head = `# Secrets to rotate\n\nFrom ${name} (${r.kind}${r.serial !== null && r.serial !== undefined ? `, serial ${r.serial}` : ""}${r.tfVersion ? `, Terraform ${r.tfVersion}` : ""}). Earlier versions of this state may hold older values. Rotate those too.\n`;
+  const rows = r.findings.map((f) => `- [ ] ${f.sev === "high" ? "**High**" : "Medium"}: ${f.address}${f.attr ? ` › ${f.attr}` : ""}: ${f.label} (${f.masked})${f.also.length ? `. Also in ${f.also.slice(0, 5).join(", ")}${f.also.length > 5 ? ` and ${f.also.length - 5} more` : ""}` : ""}.\n  ${f.rotate}`);
+  return `${head}\n${rows.join("\n")}\n`;
+}
+
+export function tfCsv(r) {
+  const head = "severity,address,attribute,what,why,masked value,also in,how to rotate";
+  return [head, ...r.findings.map((f) => [f.sev, f.address, f.attr, f.label, f.why.join("; "), f.masked, f.also.join("; "), f.rotate].map(csvCell).join(","))].join("\n") + "\n";
+}
+
+const TF_SAMPLE = (() => {
+  // A made-up state. Token-shaped values are assembled at runtime so the source holds none.
+  const akid = "AKIA" + "EXAMPLE7NOTREAL2Q";
+  const secret = "wJalrXUtnFEMI" + "/K7MDENG/bPxRfiCYEXAMPLEKEY";
+  const gh = "gh" + "p_" + "Ex4mpleOnlyNotARealToken0000000000ab";
+  const stripe = "sk" + "_live_" + "51ExampleNotARealKey0000000000";
+  const pw = "q7#Vt9!mZp2wLx4R";
+  const pem = "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC-made-up-not-a-real-key\n-----END " + "PRIVATE KEY-----\n";
+  const sens = (...names) => names.map((n) => n.split(".").map((value) => ({ type: "get_attr", value })));
+  const res = (type, name, attributes, sensitive = [], extra = {}) => ({ mode: "managed", type, name, provider: `provider["registry.terraform.io/hashicorp/${type.split("_")[0]}"]`, ...extra, instances: [{ schema_version: 0, attributes, sensitive_attributes: sensitive, ...(extra.index_key !== undefined ? { index_key: extra.index_key } : {}) }] });
+  return JSON.stringify({
+    version: 4, terraform_version: "1.14.2", serial: 42, lineage: "3f1e2d4c-made-up-0000-000000000000",
+    outputs: {
+      db_url: { value: `postgres://app:${pw}@db.internal.example:5432/app`, type: "string" },
+      admin_password: { value: pw, type: "string", sensitive: true },
+      bucket: { value: "example-logs", type: "string" },
+    },
+    resources: [
+      res("aws_iam_access_key", "ci", { id: akid, user: "ci-deployer", secret, status: "Active", ses_smtp_password_v4: "BExampleSmtpPasswordNotReal0000000000000000" }, sens("secret", "ses_smtp_password_v4")),
+      res("random_password", "db", { id: "none", length: 16, special: true, result: pw, bcrypt_hash: "$2a$10$ExampleBcryptHashNotRealxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, sens("result", "bcrypt_hash")),
+      res("aws_db_instance", "main", { id: "db-main", engine: "postgres", username: "app", password: pw, manage_master_user_password: null, password_wo: null }, sens("password")),
+      res("tls_private_key", "deploy", { algorithm: "RSA", rsa_bits: 4096, private_key_pem: pem, public_key_openssh: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQmadeup deploy" }, sens("private_key_pem")),
+      res("github_actions_secret", "deploy_token", { repository: "website", secret_name: "DEPLOY_TOKEN", plaintext_value: gh, encrypted_value: "" }, sens("plaintext_value")),
+      { ...res("kubernetes_secret_v1", "api", { metadata: [{ name: "api", namespace: "prod" }], data: { API_TOKEN: "tok-3x4mple-n0t-r34l-7f9c" }, type: "Opaque" }, sens("data")), module: "module.app" },
+      { mode: "data", type: "aws_secretsmanager_secret_version", name: "payments", provider: 'provider["registry.terraform.io/hashicorp/aws"]', instances: [{ attributes: { secret_id: "prod/payments", secret_string: JSON.stringify({ stripe_secret_key: stripe, webhook_url: "https://hooks.example.com/payments" }) }, sensitive_attributes: sens("secret_string") }] },
+      res("aws_s3_bucket", "logs", { id: "example-logs", bucket: "example-logs", arn: "arn:aws:s3:::example-logs", tags: { team: "web" } }),
+    ],
+  }, null, 2);
+})();
+
+const tfsecrets = {
+  id: "tfsecrets",
+  name: "Terraform state secret finder",
+  desc: "Find the passwords, keys and tokens stored in a Terraform state or plan file, and get a rotation list.",
+  category: "Developer",
+  icon: "tf",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "State or plan file",
+        tools: `<button type="button" class="button small quiet" id="tfsecrets-sample">Try a sample</button>${clearButton("tfsecrets-input")}`,
+        body: `<div class="field"><label for="tfsecrets-file">Open a state file</label><input id="tfsecrets-file" type="file" accept=".tfstate,.backup,.json,application/json"><span class="hint">terraform.tfstate, a .tfstate.backup, or saved terraform show -json output. Read on this device only, up to 50 MB.</span></div><label for="tfsecrets-input">Or paste the JSON</label><textarea id="tfsecrets-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="terraform state pull > state.json, or terraform show -json plan.out, then open or paste it here."></textarea>`,
+        foot: `<p id="tfsecrets-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "Secrets in the file",
+        tools: `${copyButton("tfsecrets-list", "Copy rotation list")}<button type="button" class="button small" id="tfsecrets-csv" disabled>Download CSV</button>`,
+        body: `<div id="tfsecrets-overview" class="dmarc-overview" hidden></div><div class="table-scroll"><table class="data-table tf-table"><caption class="sr-only">Secrets found in the state</caption><thead><tr><th scope="col">Where</th><th scope="col">What</th><th scope="col">Why it was found</th></tr></thead><tbody id="tfsecrets-table"><tr><td colspan="3">Open or paste a state file to check it.</td></tr></tbody></table></div><div class="field"><label for="tfsecrets-list">Rotation list</label><textarea id="tfsecrets-list" class="mono code" readonly spellcheck="false"></textarea><span class="hint">Values are shown masked. Terraform cannot keep secrets out of state, so anyone who can read the state (or an old version of it) has them. Values set through write-only arguments (Terraform 1.11+) and ephemeral resources are not stored and do not show up here.</span></div>`,
+      }),
+    );
+    const input = $(root, "#tfsecrets-input");
+    const summary = $(root, "#tfsecrets-summary");
+    const body = $(root, "#tfsecrets-table");
+    const overview = $(root, "#tfsecrets-overview");
+    const list = $(root, "#tfsecrets-list");
+    const csv = $(root, "#tfsecrets-csv");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let last = null;
+    let name = "terraform.tfstate";
+    let fileText = null;
+    const empty = (msg) => { body.innerHTML = `<tr><td colspan="3">${esc(msg)}</td></tr>`; overview.hidden = true; overview.innerHTML = ""; list.value = ""; csv.disabled = true; last = null; };
+    function run() {
+      const text = fileText ?? input.value;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; empty("Open or paste a state file to check it."); return; }
+      const r = findTfSecrets(text);
+      if (r.error) { summary.dataset.state = "error"; summary.textContent = r.error; empty(r.error); return; }
+      last = r;
+      const facts = [["File", r.kind], ["Terraform", r.tfVersion || "?"], ["Serial", r.serial ?? "?"], ["Resources", r.resources], ["Outputs", r.outputs], ["Secrets", r.findings.length]];
+      overview.innerHTML = `<dl class="dmarc-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(String(v))}</dd></div>`).join("")}</dl>`;
+      overview.hidden = false;
+      body.innerHTML = r.findings.length
+        ? r.findings.slice(0, 500).map((f) => `<tr data-sev="${f.sev}"><th scope="row"><span class="mono tf-addr">${esc(f.address)}</span>${f.attr ? `<br><span class="mono hint">${esc(f.attr)}</span>` : ""}${f.also.length ? `<br><span class="hint">also in ${esc(f.also.slice(0, 3).join(", "))}${f.also.length > 3 ? ` and ${f.also.length - 3} more` : ""}</span>` : ""}</th><td><span class="hc-sev" data-sev="${f.sev}">${SEV_LABEL[f.sev]}</span> ${esc(f.label)}<br><span class="mono hint">${esc(f.masked)}</span></td><td>${esc(f.why.join("; "))}.</td></tr>`).join("") + (r.findings.length > 500 ? `<tr><td colspan="3">…and ${r.findings.length - 500} more, all in the CSV.</td></tr>` : "")
+        : `<tr><td colspan="3"><span class="hc-sev" data-sev="ok">No secrets recognised</span> in ${r.resources} resource${r.resources === 1 ? "" : "s"}. The check goes by Terraform's sensitive marks, known secret fields and token formats.</td></tr>`;
+      list.value = tfRotationList(r, name);
+      csv.disabled = !r.findings.length;
+      const high = r.findings.filter((f) => f.sev === "high").length;
+      summary.dataset.state = r.findings.length ? "error" : "ok";
+      summary.textContent = `${r.kind}: ${r.findings.length} secret${r.findings.length === 1 ? "" : "s"} in ${r.resources} resource${r.resources === 1 ? "" : "s"} and ${r.outputs} output${r.outputs === 1 ? "" : "s"} (${high} high, ${r.findings.length - high} medium).`;
+    }
+    let timer = 0;
+    on(input, "input", () => { fileText = null; name = "terraform.tfstate"; clearTimeout(timer); timer = setTimeout(run, 200); });
+    on($(root, "#tfsecrets-sample"), "click", () => { fileText = null; name = "sample.tfstate"; input.value = TF_SAMPLE; run(); });
+    on(csv, "click", () => { if (last) download(tfCsv(last), `${name.replace(/\.(tfstate|json|backup)$/i, "")}-secrets.csv`, "text/csv"); });
+    on($(root, "#tfsecrets-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      if (file.size > MAX_TF) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a state file under 50 MB.`; return; }
+      try {
+        const text = await file.text();
+        name = file.name || "terraform.tfstate";
+        fileText = text.length > MAX_PREVIEW ? text : null;
+        input.value = fileText ? "" : text;
+        input.placeholder = fileText ? `Checking ${file.name} (${fmt(file.size)}). Type or paste here to check other text instead.` : "terraform state pull > state.json, or terraform show -json plan.out, then open or paste it here.";
+        run();
+      } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+    });
+    return () => { controller.abort(); clearTimeout(timer); };
+  },
+};
+
+// ── Tracker leak finder ────────────────────────────────────────────────────
+// Reads a HAR file and shows what the page sent to other sites: the words you
+// give it (a file name, an email address, a phone number) as typed, URL-
+// encoded, base64, gzip or deflate inside base64, inside JSON or form
+// fields, and as SHA-256, SHA-1 or MD5 hashes, plus email addresses, hashed
+// identifiers, card and Social Security numbers and tokens it finds on its own.
+// The first site is worked out from the page address. Nothing is sent anywhere.
+
+const TRACKERS = [
+  [/(^|\.)(linkedin\.com|licdn\.com)$/, "LinkedIn Insight Tag (ads)"],
+  [/(^|\.)(facebook\.com|facebook\.net|fbcdn\.net|instagram\.com)$/, "Meta Pixel (ads)"],
+  [/(^|\.)(google-analytics\.com|analytics\.google\.com)$/, "Google Analytics"],
+  [/(^|\.)googletagmanager\.com$/, "Google Tag Manager"],
+  [/(^|\.)(doubleclick\.net|googleadservices\.com|googlesyndication\.com)$/, "Google Ads"],
+  [/(^|\.)google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/, "Google (ads, sign-in, maps and more)"],
+  [/(^|\.)bat\.bing\.com$/, "Microsoft Advertising (UET)"],
+  [/(^|\.)clarity\.ms$/, "Microsoft Clarity (session recording)"],
+  [/(^|\.)(tiktok\.com|tiktokw\.us|ttwstatic\.com)$/, "TikTok Pixel (ads)"],
+  [/(^|\.)(reddit\.com|redditstatic\.com|redditmedia\.com)$/, "Reddit Pixel (ads)"],
+  [/(^|\.)(twitter\.com|x\.com|ads-twitter\.com|t\.co)$/, "X Pixel (ads)"],
+  [/(^|\.)(pinterest\.com|pinimg\.com)$/, "Pinterest Tag (ads)"],
+  [/(^|\.)(snapchat\.com|sc-static\.net)$/, "Snap Pixel (ads)"],
+  [/(^|\.)(hubspot\.com|hs-scripts\.com|hs-analytics\.net|hsforms\.com|hs-banner\.com|hscollectedforms\.net|hsadspixel\.net|hubapi\.com|usemessages\.com)$/, "HubSpot (marketing)"],
+  [/(^|\.)(hotjar\.com|hotjar\.io)$/, "Hotjar (session recording)"],
+  [/(^|\.)fullstory\.com$/, "FullStory (session recording)"],
+  [/(^|\.)(segment\.com|segment\.io)$/, "Segment (analytics)"],
+  [/(^|\.)mixpanel\.com$/, "Mixpanel (analytics)"],
+  [/(^|\.)amplitude\.com$/, "Amplitude (analytics)"],
+  [/(^|\.)(heapanalytics\.com|heap\.io)$/, "Heap (analytics)"],
+  [/(^|\.)posthog\.com$/, "PostHog (analytics)"],
+  [/(^|\.)(intercom\.io|intercomcdn\.com)$/, "Intercom (chat)"],
+  [/(^|\.)(sentry\.io|sentry-cdn\.com)$/, "Sentry (error reports)"],
+  [/(^|\.)(browser-intake-[\w-]*)?datadoghq\.(com|eu)$/, "Datadog (monitoring)"],
+  [/(^|\.)(nr-data\.net|newrelic\.com)$/, "New Relic (monitoring)"],
+  [/(^|\.)(criteo\.com|criteo\.net)$/, "Criteo (ads)"],
+  [/(^|\.)taboola\.com$/, "Taboola (ads)"],
+  [/(^|\.)outbrain\.com$/, "Outbrain (ads)"],
+  [/(^|\.)adnxs\.com$/, "Xandr (ads)"],
+  [/(^|\.)(yandex\.ru|yandex\.com)$/, "Yandex Metrica"],
+  [/(^|\.)(quantserve\.com|quantcount\.com)$/, "Quantcast (ads)"],
+  [/(^|\.)(onetrust\.com|cookielaw\.org)$/, "OneTrust (cookie banner)"],
+  [/(^|\.)(stripe\.com|stripe\.network)$/, "Stripe (payments)"],
+  [/(^|\.)(cloudflareinsights\.com)$/, "Cloudflare Web Analytics"],
+  [/(^|\.)(demdex\.net|omtrdc\.net|2o7\.net|everesttech\.net)$/, "Adobe Experience Cloud (analytics, ads)"],
+  [/(^|\.)adsrvr\.org$/, "The Trade Desk (ads)"],
+  [/(^|\.)(rlcdn\.com|liveramp\.com)$/, "LiveRamp (identity matching)"],
+  [/(^|\.)(klaviyo\.com)$/, "Klaviyo (marketing)"],
+  [/(^|\.)(mouseflow\.com)$/, "Mouseflow (session recording)"],
+  [/(^|\.)(amazon-adsystem\.com)$/, "Amazon Ads"],
+];
+const PRIVATE_SUFFIX = new Set(["github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "herokuapp.com", "onrender.com", "fly.dev", "web.app", "firebaseapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "azurewebsites.net", "blogspot.com", "surge.sh", "glitch.me", "replit.app", "ngrok.io", "ngrok-free.app"]);
+const SLD = new Set(["co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk", "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.nz", "org.nz", "co.jp", "ne.jp", "or.jp", "co.in", "net.in", "org.in", "gov.in", "com.br", "net.br", "com.mx", "co.za", "com.tr", "com.cn", "com.sg", "com.hk", "co.kr", "com.ar", "com.tw", "co.il", "com.my", "co.id", "com.ph", "com.vn", "com.pk", "com.ng", "com.eg", "com.sa", "co.th", "com.ua", "com.pl", "co.at", "com.es", "com.co", "com.pe"]);
+const LEAK_PLACEHOLDER = "Paste the contents of a .har file";
+
+// The registrable part of a host name, close enough for "is this the same site".
+export function siteOf(host) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (/^\[|^\d+(\.\d+){3}$/.test(h) || !h.includes(".")) return h;
+  const parts = h.split(".");
+  const two = parts.slice(-2).join(".");
+  const second = parts[parts.length - 2];
+  if (parts.length >= 4 && /\.amazonaws\.com$/.test(h)) return parts.slice(-4).join(".");
+  if (parts.length >= 3 && (SLD.has(two) || PRIVATE_SUFFIX.has(two) || (parts[parts.length - 1].length === 2 && /^(co|com|net|org|gov|edu|ac|or|ne|go|gob|mil|nic|ltd|plc)$/.test(second)))) return parts.slice(-3).join(".");
+  return two;
+}
+export const trackerOf = (host) => (TRACKERS.find(([re]) => re.test(String(host).toLowerCase())) || [])[1] || "";
+
+const printable = (s) => { if (!s) return false; let bad = 0; for (let i = 0; i < s.length && i < 4096; i++) { const c = s.charCodeAt(i); if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 0xfffd) bad++; } return bad / Math.min(s.length, 4096) < 0.05; };
+const luhn = (d) => { let sum = 0; for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; };
+const HASH_KEY = /(^|[^a-z])(em|email|e_mail|email_address|hashed_email|sha256_email(_address)?|email_hash|eh|uem|ph|phone|phone_number|hashed_phone|phone_hash|sha256_phone(_number)?|fn|ln|first_name|last_name|ssn|tax_id|ud|user_email|user_email_hash|email_sha256)([^a-z]|$)/;
+const keyNorm = (k) => String(k).replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+
+// Decode a value layer by layer. Each leaf is { text, chain } where chain says how it was reached.
+// depth counts encoding layers (URL, base64, gzip, JSON); JSON nesting has its own limit.
+const B64ISH = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const FORM = /^[\w.[\]%~-]{1,100}=[^&]*(&[\w.[\]%~-]{1,100}=[^&]*)*$/;
+async function expandValue(value, chain, out, budget, depth = 0) {
+  if (typeof value !== "string" || !value || budget.left <= 0) { if (budget.left <= 0) budget.short = true; return; }
+  budget.left -= value.length;
+  out.push({ text: value, chain });
+  if (depth >= 8) return;
+  const s = value.trim();
+  if (s.length < 8 * 1048576 && s.includes("=") && FORM.test(s) && !(B64ISH.test(s) && !s.includes("&"))) {
+    for (const [k, v] of new URLSearchParams(s)) await expandValue(v, [...chain, `field ${k}`], out, budget, depth + 1);
+    return;
+  }
+  if (/^[{[]/.test(s) && s.length < 8 * 1048576) {
+    let j;
+    try { j = JSON.parse(s); } catch (e) {}
+    if (j && typeof j === "object") { await expandJson(j, chain, out, budget, depth + 1); return; }
+  }
+  if (/%[0-9a-f]{2}/i.test(s)) {
+    let d = null;
+    try { d = decodeURIComponent(s.replace(/\+/g, " ")); } catch (e) {}
+    if (d && d !== s) { await expandValue(d, [...chain, "URL-decoded"], out, budget, depth + 1); return; }
+  }
+  await tryBase64(s, chain, out, budget, depth);
+}
+async function tryBase64(s, chain, out, budget, depth) {
+  if (s.length < 12 || s.length >= 30 * 1048576 || !B64ISH.test(s) || /^[0-9a-f]+$/i.test(s) || !(/[0-9+/_-]/.test(s) || (/[A-Z]/.test(s) && /[a-z]/.test(s)))) return;
+  let bytes = null;
+  try { const t = s.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""); if (t.length % 4 !== 1) { const bin = atob(t + "==".slice(0, (4 - (t.length % 4)) % 4)); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } } catch (e) {}
+  if (bytes && bytes.length) await expandBytes(bytes, [...chain, "base64"], out, budget, depth + 1);
+}
+async function expandBytes(bytes, chain, out, budget, depth) {
+  let fmtName = "", data = bytes;
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) fmtName = "gzip";
+  else if (bytes[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(bytes[1]) && ((bytes[0] << 8) | bytes[1]) % 31 === 0) fmtName = "deflate";
+  if (fmtName) {
+    try { data = await inflate(bytes, fmtName, budget); } catch (e) { return; }
+    chain = [...chain, fmtName];
+  }
+  let text = "";
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(data); } catch (e) { return; }
+  if (printable(text)) await expandValue(text, chain, out, budget, depth + 1);
+}
+async function expandJson(node, chain, out, budget, depth, path = "", n = { left: 50000 }, nest = 0) {
+  if (nest > 60) return;
+  if (n.left-- <= 0) { budget.short = true; return; }
+  const here = [...chain, `JSON ${path || "(text)"}`];
+  if (typeof node === "string") { await expandValue(node, here, out, budget, depth); return; }
+  if (typeof node === "number") { out.push({ text: String(node), chain: here }); return; }
+  if (Array.isArray(node)) { for (let i = 0; i < node.length; i++) await expandJson(node[i], chain, out, budget, depth, `${path}[${i}]`, n, nest + 1); return; }
+  if (node && typeof node === "object") for (const [k, v] of Object.entries(node)) await expandJson(v, chain, out, budget, depth, path ? `${path}.${k}` : k, n, nest + 1);
+}
+
+// Every form a word could be sent in. Hashes are of the word as typed, trimmed and lowercased,
+// and for phone numbers of the digits with and without a leading +.
+export async function needleForms(words) {
+  const forms = [];
+  const enc = new TextEncoder();
+  const seen = new Set();
+  const push = (word, s, how, edge) => { const k = s.toLowerCase(); if (k.length >= 3 && !seen.has(k)) { seen.add(k); forms.push({ word, s: k, how, edge }); } };
+  for (const raw of words) {
+    const word = String(raw).trim();
+    if (word.length < 3) continue;
+    const variants = [[word, ""]];
+    if (word.toLowerCase() !== word) variants.push([word.toLowerCase(), "lowercased"]);
+    const digits = word.replace(/\D/g, "");
+    const phone = digits.length >= 9 && digits.length <= 15 && /^\+?[\d\s().-]+$/.test(word);
+    if (phone) { if (digits !== word) variants.push([digits, "digits only"]); if ("+" + digits !== word) variants.push(["+" + digits, "+ and digits"]); }
+    // Short words must stand alone, so "docs" does not match inside "/documents".
+    push(word, word, "as typed", word.length < 6);
+    if (phone && digits !== word) push(word, digits, "digits only", true);
+    for (const [v, note] of variants) {
+      const bytes = enc.encode(v);
+      for (const alg of ["SHA-256", "SHA-1", "SHA-512"]) {
+        try { push(word, hexOf(new Uint8Array(await crypto.subtle.digest(alg, bytes))), `${alg} hash${note ? ` (${note})` : ""}`); } catch (e) {}
+      }
+      push(word, md5(bytes), `MD5 hash${note ? ` (${note})` : ""}`);
+    }
+  }
+  return forms;
+}
+const isWordChar = (c) => !!c && /[a-z0-9]/i.test(c);
+function hasForm(low, f) {
+  if (!f.edge) return low.includes(f.s);
+  for (let i = low.indexOf(f.s); i !== -1; i = low.indexOf(f.s, i + 1)) if (!isWordChar(low[i - 1]) && !isWordChar(low[i + f.s.length])) return true;
+  return false;
+}
+
+function autoFindings(leaf) {
+  const out = [];
+  const t = leaf.text;
+  if (t.length > 200000) return out;
+  const where = keyNorm(leaf.chain[leaf.chain.length - 1] || "");
+  for (const m of t.matchAll(/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])/g)) if (!/^(no-?reply|noreply|name|email|user)@|@([\w-]+\.)*(sentry\.io|wixpress\.com)$|@\d+x\.|\.(png|jpe?g|gif|webp|svg|js|css|woff2?)$/i.test(m[0])) out.push({ kind: "Email address", value: m[0] });
+  const hx = t.trim();
+  if (/^([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hx) && HASH_KEY.test(where)) out.push({ kind: `Hashed personal data (${hx.length === 64 ? "SHA-256" : hx.length === 40 ? "SHA-1" : "MD5"})`, value: hx });
+  for (const m of t.matchAll(/(^|[^\d-])(\d{3}-\d{2}-\d{4})(?![\d-])/g)) if (!/^(000|666|9)/.test(m[2]) && !/^\d{3}-00-|-0000$/.test(m[2])) out.push({ kind: "Looks like a US Social Security number", value: m[2] });
+  for (const m of t.matchAll(/(^|[^\d.])(\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}|3[47]\d{2}[ -]?\d{6}[ -]?\d{5})(?![\d.])/g)) { const d = m[2].replace(/\D/g, ""); if (/^(4\d{15}|5[1-5]\d{14}|2[2-7]\d{14}|3[47]\d{13}|6011\d{12}|65\d{14})$/.test(d) && luhn(d) && (/[ -]/.test(m[2]) || /card|cc|pan|number|num/.test(where))) out.push({ kind: "Looks like a card number", value: m[2] }); }
+  for (const f of formatsIn(t)) out.push({ kind: `Token: ${f.label}`, value: f.value });
+  return out;
+}
+
+const showValue = (v) => (v.length > 72 ? v.slice(0, 69) + "…" : v);
+const maskId = (kind, v) => (/Social Security|card/.test(kind) ? v.replace(/\d(?=[\d -]{4})/g, "•") : /^Token/.test(kind) ? maskSecret(v) : /^Hashed/.test(kind) ? v.slice(0, 16) + "…" : showValue(v));
+
+export async function findLeaks(text, words = [], opts = {}) {
+  let har;
+  try { har = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch (e) { return { error: "This is not a HAR file. In DevTools, use Network › Save all as HAR, then open the .har file here." }; }
+  const entries = har?.log?.entries;
+  if (!Array.isArray(entries)) return { error: "This JSON has no log.entries, so it is not a HAR file." };
+  const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch (e) { return ""; } };
+  // Your own sites: every page's address (Chrome puts it in the page title), else the first
+  // document of each page, else the first request.
+  const own = new Set();
+  for (const pg of har.log.pages || []) if (/^https?:\/\//i.test(pg?.title || "")) own.add(siteOf(hostOf(pg.title)));
+  const isDoc = (e) => e?._resourceType === "document" || (/text\/html/i.test(e?.response?.content?.mimeType || "") && !(e?.response?.status >= 300 && e?.response?.status < 400));
+  if (!own.size) {
+    const firstDoc = new Map();
+    for (const e of entries) { const ref = e?.pageref || ""; if (!firstDoc.has(ref) && isDoc(e) && e?.request?.url) firstDoc.set(ref, e.request.url); }
+    for (const u of firstDoc.values()) { const h = hostOf(u); if (h && !trackerOf(h)) own.add(siteOf(h)); }
+  }
+  if (!own.size && entries[0]?.request?.url) own.add(siteOf(hostOf(entries[0].request.url)));
+  const auto = [...own].filter(Boolean);
+  const given = String(opts.site || "").split(/[\s,]+/).map((x) => x.trim().replace(/^[a-z]+:\/\//i, "").split(/[/:?#]/)[0]).filter(Boolean).map(siteOf);
+  const sites = new Set(given.length ? given : auto);
+  const forms = await needleForms(words);
+  const parties = new Map();
+  const leaks = new Map();
+  let thirdRequests = 0, partial = 0, done = 0;
+  for (const e of entries) {
+    if (++done % 40 === 0) { await new Promise((r) => setTimeout(r, 0)); if (opts.stale?.()) return null; }
+    const req = e?.request;
+    if (!req || typeof req.url !== "string") continue;
+    const host = hostOf(req.url);
+    if (!host || !/^(https?|wss?):/i.test(req.url)) continue;
+    const s = siteOf(host);
+    if (sites.has(s)) continue;
+    thirdRequests++;
+    let party = parties.get(s);
+    if (!party) { party = { site: s, hosts: new Set(), label: "", requests: 0, findings: 0 }; parties.set(s, party); }
+    party.hosts.add(host);
+    party.label = party.label || trackerOf(host);
+    party.requests++;
+    const budget = { left: 16 * 1048576 };
+    const leaves = [];
+    let u = null;
+    try { u = new URL(req.url); } catch (err) {}
+    if (u) {
+      for (const [k, v] of u.searchParams) await expandValue(v, [`URL parameter ${k}`], leaves, budget);
+      let path = u.pathname;
+      try { path = decodeURIComponent(path); } catch (err) {}
+      if (path.length > 1) await expandValue(path, ["URL path"], leaves, budget);
+      for (const seg of u.pathname.split("/")) if (seg.length >= 16) await tryBase64(seg, ["URL path segment"], leaves, budget, 1);
+      if (u.hash.length > 1) await expandValue(u.hash.slice(1), ["URL fragment"], leaves, budget);
+    }
+    const body = typeof req.postData?.text === "string" ? req.postData.text : "";
+    const params = Array.isArray(req.postData?.params) ? req.postData.params : [];
+    if (params.length) for (const p of params) await expandValue(String(p?.value ?? ""), [`body field ${p?.name}`], leaves, budget);
+    else if (body) await expandValue(body, ["request body"], leaves, budget);
+    let cookieHeader = false;
+    for (const h of req.headers || []) {
+      const n = String(h?.name || "").toLowerCase();
+      if (n === "referer") await expandValue(String(h.value || ""), ["Referer header"], leaves, budget);
+      else if (n === "cookie") { cookieHeader = true; for (const c of String(h.value || "").split(/;\s*/)) { const i = c.indexOf("="); if (i > 0) await expandValue(c.slice(i + 1), [`cookie ${c.slice(0, i)}`], leaves, budget); } }
+      else if (n === "authorization" || /^x-/.test(n)) await expandValue(String(h.value || ""), [`header ${h.name}`], leaves, budget);
+    }
+    if (!cookieHeader) for (const c of req.cookies || []) await expandValue(String(c?.value ?? ""), [`cookie ${c?.name}`], leaves, budget);
+    for (const m of (Array.isArray(e._webSocketMessages) ? e._webSocketMessages : []).slice(0, 2000)) if (m?.type === "send") await expandValue(String(m.data ?? ""), ["WebSocket message"], leaves, budget);
+    if (budget.short) partial++;
+    const record = (what, how, value, chain) => {
+      const where = chain.join(" › ");
+      const key = `${s}|${what}|${how}|${value}|${where}`;
+      const seen = leaks.get(key);
+      if (seen) { seen.count++; return; }
+      leaks.set(key, { site: s, host, label: party.label, method: req.method || "GET", url: u ? `${u.host}${u.pathname}` : req.url.slice(0, 80), what, how, value, where, sev: "high", count: 1 });
+    };
+    for (const leaf of leaves) {
+      const low = leaf.text.toLowerCase();
+      for (const f of forms) if (hasForm(low, f)) record(f.word, f.how, f.how === "as typed" || f.how === "digits only" ? f.word : f.s.slice(0, 16) + "…", leaf.chain);
+      for (const a of autoFindings(leaf)) if (!forms.some((f) => a.value.toLowerCase().includes(f.s))) record(a.kind, "found in the data", maskId(a.kind, a.value), leaf.chain);
+    }
+  }
+  // A word found in a whole body is found again in the field it sits in: keep the most exact place only.
+  const groups = new Map();
+  for (const x of leaks.values()) { const k = `${x.site}|${x.what}|${x.how}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+  const kept = [];
+  for (const g of groups.values()) for (const x of g) if (!g.some((y) => y !== x && y.where.startsWith(x.where + " › "))) kept.push(x);
+  for (const p of parties.values()) p.findings = kept.filter((x) => x.site === p.site).length;
+  const partyList = [...parties.values()].sort((a, b) => b.findings - a.findings || b.requests - a.requests || a.site.localeCompare(b.site));
+  return { site: [...sites].join(", "), auto: auto.join(", "), requests: entries.length, thirdRequests, parties: partyList, leaks: kept, words: [...new Set(forms.map((f) => f.word))], partial };
+}
+
+export function leakCsv(r) {
+  const head = "sent to,what it is,request,what was found,how,value,where in the request,times";
+  return [head, ...r.leaks.map((x) => [x.site, x.label, `${x.method} ${x.url}`, x.what, x.how, x.value, x.where, x.count].map(csvCell).join(","))].join("\n") + "\n";
+}
+
+const LEAK_SAMPLE = (() => {
+  // A made-up capture of a file browser that loads ad and analytics tags. Every value is invented.
+  const page = "https://files.example.com/browse?bucket=team-docs";
+  const h = (name, value) => ({ name, value });
+  const li = "H4sIAAAAAAACA3XNzUrEMBTF8VeRs+5HGsQZAyLjA7ga1+U2ua1hkrQ0t1gc+u7SuhT35/c/d0w08MccYPApMmVT170PnCteKU6BKzvGupvHr8yv3WJvLC/CFEs32ozi0FcvgWHwdqweDo4CZMWPCQY2eHtDAQ4cOQnMHULDO8UdXVDAp8TzlVeBwcxuSY6S9ZxLrfSpWkNeUcCN8SIy+24RznvDkVC5n5WOhXzIZfpNBh4o1P+H/jjvYPDYfuuTPZ/7xrV9o1TTOq30U6PVcxsbrZRS2LbtBwK89i8xAQAA";
+  const em = "6db61e6dcbcf2390e4a46af426f26a133a3bee45021422fc7ae86e9136f14110";
+  const entry = (method, url, extra = {}) => ({
+    pageref: "page_1", startedDateTime: "2026-12-10T09:30:00.000Z", time: 40,
+    request: { method, url, httpVersion: "HTTP/2", headers: [h("Referer", page), ...(extra.headers || [])], cookies: [], queryString: [], headersSize: -1, bodySize: -1, ...(extra.body ? { postData: { mimeType: extra.mime || "text/plain", text: extra.body } } : {}) },
+    response: { status: extra.status || 200, statusText: "", httpVersion: "HTTP/2", headers: [], cookies: [], content: { size: 0, mimeType: extra.type || "application/json" }, redirectURL: "", headersSize: -1, bodySize: -1 },
+    cache: {}, timings: { send: 1, wait: 30, receive: 9 },
+  });
+  return JSON.stringify({ log: { version: "1.2", creator: { name: "WebInspector", version: "537.36" }, pages: [{ id: "page_1", title: page, startedDateTime: "2026-12-10T09:30:00.000Z", pageTimings: {} }], entries: [
+    entry("GET", page, { type: "text/html" }),
+    entry("POST", "https://api.files.example.com/v1/list", { mime: "application/json", body: JSON.stringify({ bucket: "team-docs", prefix: "legal/" }) }),
+    entry("GET", "https://js.hs-scripts.com/1234567.js", { type: "text/javascript" }),
+    entry("GET", "https://snap.licdn.com/li.lms-analytics/insight.min.js", { type: "text/javascript" }),
+    entry("POST", "https://px.ads.linkedin.com/wa/?medium=fetch&fmt=g", { body: li, status: 204 }),
+    entry("GET", `https://www.facebook.com/tr/?id=1234567890&ev=Lead&dl=${encodeURIComponent(page)}&ud[em]=${em}`, { type: "image/gif" }),
+    entry("POST", `https://www.google-analytics.com/g/collect?v=2&tid=G-EXAMPLE1&en=file_open&ep.file_name=${encodeURIComponent("legal/redundancies-2027.xlsx")}&dl=${encodeURIComponent(page)}`, { status: 204 }),
+    entry("POST", "https://browser-intake-datadoghq.com/api/v2/rum", { mime: "application/json", body: JSON.stringify({ view: { url: page }, usr: { email: "alex@example.org" } }) }),
+  ] } }, null, 2);
+})();
+const LEAK_WORDS = "redundancies-2027.xlsx\nalex@example.com";
+
+const trackleak = {
+  id: "trackleak",
+  name: "Tracker leak finder",
+  desc: "Open a HAR file to see what a page sent to ad and analytics companies, even hidden in base64, gzip or hashes.",
+  category: "Privacy",
+  icon: "px",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Network capture",
+        tools: `<button type="button" class="button small quiet" id="trackleak-sample">Try a sample</button>${clearButton("trackleak-input")}`,
+        body: `<p class="hint" id="trackleak-how">To make one: open DevTools, Network tab, tick Preserve log, do what you want to check (fill in the form, click the file), then right-click › Save all as HAR (with sensitive data, so cookies are kept).</p><div class="field"><label for="trackleak-file">Open a .har file</label><input id="trackleak-file" type="file" accept=".har,.json,application/json" aria-describedby="trackleak-how trackleak-file-hint"><span class="hint" id="trackleak-file-hint">Read on this device only, up to ${fmt(MAX_HAR)}.</span></div><label for="trackleak-input">Or paste the HAR JSON</label><textarea id="trackleak-input" class="mono code" spellcheck="false" autocapitalize="off" placeholder="${LEAK_PLACEHOLDER}"></textarea><div class="field"><label for="trackleak-words">Words to look for, one per line</label><textarea id="trackleak-words" class="mono leak-words" spellcheck="false" autocapitalize="off" aria-describedby="trackleak-words-hint"></textarea><span class="hint" id="trackleak-words-hint">A file name you clicked, your email address, a phone or account number, your first and last name as separate lines. Each is also looked for URL-encoded, inside base64, gzip and JSON, and as SHA-256, SHA-1, SHA-512 and MD5 hashes, which is how ad tags send email addresses and phone numbers.</span></div><div class="field"><label for="trackleak-site">Your site</label><input id="trackleak-site" class="mono" type="text" spellcheck="false" autocapitalize="off" aria-describedby="trackleak-site-hint"><span class="hint" id="trackleak-site-hint">Requests to it are not counted; every other site is third party. Leave empty to use the page address<span id="trackleak-auto"></span>. Separate several sites with commas.</span></div>`,
+        foot: `<p id="trackleak-summary" class="status" role="status" aria-live="polite"></p>`,
+      }),
+      pane("out", {
+        title: "What other sites received",
+        tools: `<button type="button" class="button small" id="trackleak-csv" disabled>Download CSV</button>`,
+        body: `<div class="table-scroll"><table class="data-table leak-table"><caption class="sr-only">Data found in requests to other sites</caption><thead><tr><th scope="col">Sent to</th><th scope="col">What was found</th><th scope="col">Where in the request</th></tr></thead><tbody id="trackleak-table"><tr><td colspan="3">Open or paste a HAR file to check it.</td></tr></tbody></table></div><h3 class="leak-sub">Other sites the page contacted</h3><div class="table-scroll"><table class="data-table leak-parties"><caption class="sr-only">Third-party sites in the capture</caption><thead><tr><th scope="col">Site</th><th scope="col">Known as</th><th scope="col">Requests</th><th scope="col">Findings</th></tr></thead><tbody id="trackleak-parties"><tr><td colspan="4">None yet.</td></tr></tbody></table></div><p class="hint">Only what the browser sent is in a HAR file. Data a company's own server forwards later (server-side tracking) cannot be seen here, and requests your blocker stopped are not in the file.</p>`,
+      }),
+    );
+    const input = $(root, "#trackleak-input");
+    const words = $(root, "#trackleak-words");
+    const siteIn = $(root, "#trackleak-site");
+    const autoEl = $(root, "#trackleak-auto");
+    const summary = $(root, "#trackleak-summary");
+    const body = $(root, "#trackleak-table");
+    const partiesEl = $(root, "#trackleak-parties");
+    const csv = $(root, "#trackleak-csv");
+    const controller = new AbortController();
+    const on = (el, type, fn) => el.addEventListener(type, fn, { signal: controller.signal });
+    let last = null;
+    let fileText = null;
+    let gen = 0;
+    const empty = (msg) => { body.innerHTML = `<tr><td colspan="3">${esc(msg)}</td></tr>`; partiesEl.innerHTML = `<tr><td colspan="4">None yet.</td></tr>`; csv.disabled = true; last = null; };
+    async function run() {
+      const my = ++gen;
+      const text = fileText ?? input.value;
+      if (!text.trim()) { summary.textContent = ""; delete summary.dataset.state; autoEl.textContent = ""; empty("Open or paste a HAR file to check it."); return; }
+      delete summary.dataset.state;
+      summary.textContent = "Checking…";
+      let r;
+      const stale = () => my !== gen || controller.signal.aborted;
+      try { r = await findLeaks(text, words.value.split("\n"), { site: siteIn.value, stale }); } catch (e) { r = { error: "That capture could not be read." }; }
+      if (!r || stale()) return;
+      if (r.error) { summary.dataset.state = "error"; summary.textContent = r.error; empty(r.error); return; }
+      last = r;
+      autoEl.textContent = r.auto ? ` (${r.auto})` : "";
+      const shown = r.leaks.slice(0, 500);
+      body.innerHTML = shown.length
+        ? shown.map((x) => `<tr data-sev="${x.sev}"><th scope="row"><span class="mono">${esc(x.site)}</span>${x.label ? `<br><span class="hint">${esc(x.label)}</span>` : ""}<br><span class="mono hint leak-url">${esc(x.method)} ${esc(x.url)}</span></th><td><span class="hc-sev" data-sev="high">${x.how === "found in the data" ? "Found" : "Your word"}</span> <span class="mono">${esc(x.what)}</span><br><span class="hint">${esc(x.how)}${x.value && x.value !== x.what ? `: <span class="mono">${esc(x.value)}</span>` : ""}</span></td><td><span class="leak-where">${esc(x.where)}</span>${x.count > 1 ? `<br><span class="hint">${x.count} times</span>` : ""}</td></tr>`).join("") + (r.leaks.length > shown.length ? `<tr><td colspan="3">…and ${r.leaks.length - shown.length} more, all in the CSV.</td></tr>` : "")
+        : `<tr><td colspan="3"><span class="hc-sev" data-sev="ok">Nothing recognised</span> ${r.words.length ? `Your ${r.words.length === 1 ? "word was" : `${r.words.length} words were`} not found in ${r.thirdRequests} request${r.thirdRequests === 1 ? "" : "s"} to other sites, in any of the forms checked.` : "Add the words you typed or clicked to look for them too."} Formats it cannot read (binary or encrypted bodies) and trackers served from your own domain are not covered.</td></tr>`;
+      partiesEl.innerHTML = r.parties.length
+        ? r.parties.slice(0, 300).map((p) => `<tr><th scope="row"><span class="mono">${esc(p.site)}</span>${p.hosts.size > 1 || [...p.hosts][0] !== p.site ? `<br><span class="hint mono">${esc([...p.hosts].slice(0, 4).join(", "))}${p.hosts.size > 4 ? "…" : ""}</span>` : ""}</th><td>${esc(p.label || "Not on the built-in list")}</td><td class="dmarc-count">${p.requests}</td><td class="dmarc-count">${p.findings ? `<span class="hc-sev" data-sev="high">${p.findings}</span>` : "0"}</td></tr>`).join("")
+        : `<tr><td colspan="4"><span class="hc-sev" data-sev="ok">None</span> Every request went to ${esc(r.site || "the same site")}.</td></tr>`;
+      csv.disabled = !r.leaks.length;
+      const hit = r.parties.filter((p) => p.findings);
+      summary.dataset.state = r.leaks.length ? "error" : "ok";
+      summary.textContent = `${r.requests} request${r.requests === 1 ? "" : "s"}, ${r.thirdRequests} to ${r.parties.length} other site${r.parties.length === 1 ? "" : "s"}. ${r.leaks.length ? `${r.leaks.length} finding${r.leaks.length === 1 ? "" : "s"} sent to ${[...new Set(hit.map((p) => (p.label ? p.label.replace(/ \(.*\)$/, "") : p.site)))].join(", ")}.` : "Nothing personal recognised in them."}${r.partial ? ` ${r.partial} very large request${r.partial === 1 ? " was" : "s were"} only partly decoded.` : ""}`;
+    }
+    let timer = 0;
+    const later = () => { clearTimeout(timer); timer = setTimeout(run, 250); };
+    on(input, "input", () => { fileText = null; input.placeholder = LEAK_PLACEHOLDER; later(); });
+    on(words, "input", later);
+    on(siteIn, "input", later);
+    on($(root, "#trackleak-sample"), "click", () => { fileText = null; input.value = LEAK_SAMPLE; words.value = LEAK_WORDS; siteIn.value = ""; run(); });
+    on(csv, "click", () => { if (last) download(leakCsv(last), "tracker-leaks.csv", "text/csv"); });
+    on($(root, "#trackleak-file"), "change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      if (file.size > MAX_HAR) { summary.dataset.state = "error"; summary.textContent = `That file is ${fmt(file.size)}. Choose a HAR file under 60 MB.`; return; }
+      try {
+        const text = await file.text();
+        fileText = text.length > MAX_PREVIEW ? text : null;
+        input.value = fileText ? "" : text;
+        input.placeholder = fileText ? `Checking ${file.name} (${fmt(file.size)}). Type or paste here to check other text instead.` : LEAK_PLACEHOLDER;
+        run();
+      } catch (err) { summary.dataset.state = "error"; summary.textContent = "That file could not be read."; }
+    });
+    return () => { controller.abort(); clearTimeout(timer); gen++; };
+  },
+};
+
+export const moreTools = [hiddenchars, redact, aicrawlers, mcpcheck, harclean, actionscheck, agentperms, dmarc, keycheck, pqcheck, tfsecrets, trackleak];

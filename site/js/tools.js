@@ -59,6 +59,9 @@ export const TOOLS = [
   t("actionscheck", "GitHub Actions workflow checker", "Find script injection, unpinned actions and risky triggers in a GitHub Actions workflow.", "Developer", "ci", "more", "github actions workflow yaml ci pull_request_target pin sha permissions github_token script injection zizmor actionlint supply chain"),
   t("dmarc", "DMARC report viewer", "Open a DMARC aggregate report (.xml, .gz or .zip) and see who sends mail as your domain.", "Developer", "@✓", "more", "dmarc rua aggregate report xml spf dkim alignment email deliverability spoofing outlook gmail yahoo p=none quarantine reject"),
   t("pqcheck", "Post-quantum key exchange checker", "Check that your SSH and TLS setup really uses ML-KEM post-quantum key exchange, and get the fix.", "Developer", "pq", "more", "post-quantum pqc ml-kem mlkem768x25519 x25519mlkem768 kyber ssh kexalgorithms sshd_config ssh_config nginx ssl_ecdh_curve apache haproxy caddy traefik openssl tls 1.3 harvest now decrypt later quantum"),
+  t("tfsecrets", "Terraform state secret finder", "Find the passwords, keys and tokens stored in a Terraform state or plan file, and get a rotation list.", "Developer", "tf", "more", "terraform tfstate terraform.tfstate state file plan json terraform show -json hcp terraform cloud tfe breach rotate secrets sensitive aws_iam_access_key random_password tls_private_key opentofu credentials leak"),
+
+  t("headers", "Security headers checker", "Paste response headers and see what to fix in CSP, HSTS, cookies and more.", "Developer", "H!", "more2", "http response security csp hsts cookie cors policy"),
 
   // Privacy
   t("password", "Password generator", "Create a strong, random password in a few clicks.", "Privacy", "***", "privacy", "secure passphrase"),
@@ -72,6 +75,9 @@ export const TOOLS = [
   t("harclean", "HAR file sanitizer", "Remove cookies, tokens and passwords from a HAR file before you send it to support.", "Privacy", "har", "more", "har network log devtools export cookies bearer token jwt session redact scrub sanitize support"),
   t("agentperms", "Claude Code permissions checker", "Find secrets saved by “don't ask again” and risky allow rules in Claude Code settings.", "Privacy", "cc", "more", "claude code settings.local.json settings.json permissions allow deny bash dont ask again secret token leak agent coding agent allowedtools"),
   t("keycheck", "Key & certificate checker", "Find SSH, PGP and TLS keys on P-256, Ed25519 or other algorithms you should replace now.", "Privacy", "key", "more", "ssh key pgp gpg certificate x509 pem jwk jwks p-256 ed25519 curve25519 rsa ecdsa p-384 ml-dsa post-quantum quantum fingerprint authorized_keys known_hosts nsa advisory weak key audit"),
+  t("trackleak", "Tracker leak finder", "Open a HAR file to see what a page sent to ad and analytics companies, even hidden in base64, gzip or hashes.", "Privacy", "px", "more", "tracking pixel tracker ad tag meta pixel linkedin insight tag google analytics tiktok hubspot hashed email sha256 base64 gzip har network leak file names pii third party privacy audit"),
+
+  t("hiddenprompt", "Hidden page instruction finder", "Find text in a web page that people cannot see but AI agents read.", "Privacy", "h!", "more2", "html hidden prompt injection agent instructions source unicode"),
 
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),
@@ -80,6 +86,8 @@ export const TOOLS = [
 
   // PDF
   t("pdfmerge", "PDF merge", "Combine multiple PDFs in the order you choose.", "PDF", "a+b", "pdf", "join combine"),
+  t("pdfunlock", "Unlock PDF", "Remove a PDF password or restrictions using a password you know.", "PDF", "key", "pdf", "decrypt password"),
+  t("pdfmeta", "PDF metadata remover", "Inspect and remove PDF metadata before sharing.", "PDF", "meta", "pdf", "privacy author xmp"),
   t("pdfsplit", "PDF split & extract", "Pick pages from a PDF or split it into single pages.", "PDF", "a|b", "pdf", "pages separate"),
   { ...t("pdfwatermark", "Watermark PDF", "Stamp selected pages of a PDF with centered or tiled text.", "PDF", "wm", "pdf", "stamp copy draft"), backgroundRequests: false },
   t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),
