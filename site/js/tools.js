@@ -106,6 +106,7 @@ export const TOOLS = [
   t("salary", "Pay period calculator", "Convert a pay amount between common time periods.", "Converters", "/hr", "extras", "salary wage hourly annual"),
   t("sunmoon", "Sun & Moon calculator", "Estimate sunrise, sunset, day length, and lunar phase.", "Converters", "sun", "extras", "daylight"),
   t("timezones", "Time zone converter", "Convert a date and time between time zones, DST included.", "Converters", "t/z", "more", "world clock utc dst daylight saving offset"),
+  t("vcard", "vCard (.vcf) to CSV & splitter", "Convert, merge, and split .vcf contact files into CSV or individual cards.", "Converters", "vcf", "converters", "vcard vcf contacts address book apple icloud outlook android csv merge split quoted-printable"),
 
   // Labs
   t("lb", "Load balancer lab", "See how routing choices affect busy servers and latency.", "Labs", "lb", "labs", "round robin"),

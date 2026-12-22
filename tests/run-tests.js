@@ -642,6 +642,172 @@ t('units', async p => { const root='[data-testid=tool-units]'; await p.selectOpt
   const setBy = async (n, re) => { const v = await p.locator(`${root} select >> nth=${n}`).evaluate((s,src)=>{const r=new RegExp(src,'i'); const o=[...s.options].find(o=>r.test(o.text)||r.test(o.value)); return o&&o.value;}, re.source); if(v==null) throw new Error('option '+re); await p.selectOption(`${root} select >> nth=${n}`, v); };
   await setBy(0,/length/); await setBy(1,/kilomet|^km/); await setBy(2,/^(meter|metre|m)\b|^m$|\(m\)/); await fill(p,'unit-value','2.5'); await p.waitForTimeout(250); has((await txt(p,'unit-result')).replace(/[, ]/g,''),'2500'); });
 t('numbase', async p => { const s = p.locator('[data-testid=tool-numbase] input'); await p.fill('#numbase-decimal','255'); await p.waitForTimeout(250); const vals = await s.evaluateAll(e=>e.map(x=>x.value.toLowerCase())); if(!vals.includes('ff')||!vals.includes('11111111')) throw new Error('numbase '+vals); });
+t('vcard', async p => {
+  const zlib = require('zlib');
+  const vcf1 = [
+    'BEGIN:VCARD',
+    'VERSION:2.1',
+    'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller;J=C3=B6rg;;;',
+    'FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=B6rg M=C3=BCller',
+    'ORG:Acme Corp;R&D',
+    'TITLE:Staff Engineer',
+    'TEL;CELL:+1-555-0101',
+    'TEL;WORK;VOICE:+1-555-0102',
+    'EMAIL;INTERNET;WORK:jorg@example.com',
+    'ADR;HOME;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:;;123 Pine=20=',
+    ' Street;Berlin;;10115;Germany',
+    'BDAY:19880315',
+    'NOTE:Line one',
+    '  folded continuation\\; with comma\\, and\\n=1+1',
+    'END:VCARD',
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'N:Rivera;Alex;;;',
+    'FN:Alex Rivera',
+    'EMAIL;TYPE=HOME:alex@example.org',
+    'TEL;TYPE=CELL:+1 (555) 019-9000',
+    'PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQ==',
+    'BDAY:1992-11-04',
+    'NOTE:=SUM(1,1)',
+    'END:VCARD',
+  ].join('\r\n');
+  const vcf2 = [
+    'BEGIN:VCARD',
+    'VERSION:4.0',
+    'FN:Alex Rivera',
+    'item1.EMAIL;TYPE=WORK:alex@example.org',
+    'item1.X-ABLabel:Work',
+    'TEL;VALUE=uri;TYPE="work,voice":tel:+1-555-0188',
+    'ADR;TYPE=WORK:;;100 Main St;Austin;TX;78701;USA',
+    'URL:https://example.org/alex',
+    'END:VCARD',
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'FN:<img src=x onerror=alert(1)>',
+    'TEL;TYPE=HOME:+15550199000',
+    'END:VCARD',
+  ].join('\n');
+
+  await p.setInputFiles('#vcard-file', [
+    { name: 'apple.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf1, 'utf8') },
+    { name: 'outlook.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf2, 'utf8') },
+  ]);
+  await p.waitForFunction(() => document.querySelector('#vcard-summary').textContent.includes('Parsed 4 contacts'));
+  eq(await p.locator('#vcard-tbody img').count(), 0, 'html escaped');
+  const tableText = await p.locator('#vcard-tbody').innerText();
+  for (const s of ['Jörg Müller', 'Acme Corp, R&D', 'CELL: +1-555-0101', 'WORK: jorg@example.com', '123 Pine Street, Berlin, 10115, Germany', 'Line one folded continuation; with comma, and', '1988-03-15', '<img src=x']) {
+    has(tableText, s, 'preview table');
+  }
+
+  // Search filter
+  await fill(p, 'vcard-search', 'Berlin');
+  has(await txt(p, 'vcard-count'), 'Showing 1 of 4 contacts');
+  await fill(p, 'vcard-search', '');
+  has(await txt(p, 'vcard-count'), 'Showing 4 contacts');
+
+  // Duplicate detection by email & phone
+  await p.check('#vcard-find-dups');
+  has(await txt(p, 'vcard-summary'), '2 duplicates');
+  await p.check('#vcard-only-dups');
+  eq(await p.locator('#vcard-tbody tr').count(), 3, 'all contacts in duplicate groups shown');
+  await p.uncheck('#vcard-only-dups');
+  await p.check('#vcard-skip-dups');
+  has(await txt(p, 'vcard-count'), '2 in export after omitting duplicates');
+  await p.uncheck('#vcard-skip-dups');
+  await p.uncheck('#vcard-find-dups');
+
+  // Column toggle + UTF-8 BOM CSV with RFC 4180 quoting
+  await p.uncheck('#vcard-columns input[data-col="title"]');
+  eq(await p.locator('#vcard-thead th', { hasText: 'Title' }).count(), 0, 'Title hidden');
+  const [csvDl] = await Promise.all([p.waitForEvent('download'), click(p, 'vcard-csv')]);
+  eq(csvDl.suggestedFilename(), 'contacts.csv');
+  const csvBytes = fs.readFileSync(await csvDl.path());
+  eq(JSON.stringify([...csvBytes.slice(0, 3)]), '[239,187,191]', 'UTF-8 BOM');
+  const csvText = csvBytes.slice(3).toString('utf8');
+  if (csvText.split('\r\n')[0].includes('Title')) throw new Error('unchecked column in CSV');
+  has(csvText, 'Jörg Müller');
+  has(csvText, '"Line one folded continuation; with comma, and\n=1+1"');
+  has(csvText, '"=SUM(1,1)"');
+
+  // Formula-injection guard option
+  await p.check('#vcard-csv-safe');
+  const [safeCsvDl] = await Promise.all([p.waitForEvent('download'), click(p, 'vcard-csv')]);
+  const safeCsvText = fs.readFileSync(await safeCsvDl.path(), 'utf8');
+  has(safeCsvText, "'=SUM(1,1)");
+  await p.uncheck('#vcard-csv-safe');
+
+  // Merge .vcf with privacy strip (PHOTO and BDAY)
+  await p.check('#vcard-strip-photo');
+  await p.check('#vcard-strip-bday');
+  const [mergeDl] = await Promise.all([p.waitForEvent('download'), click(p, 'vcard-merge')]);
+  eq(mergeDl.suggestedFilename(), 'contacts-merged.vcf');
+  const mergedText = fs.readFileSync(await mergeDl.path(), 'utf8');
+  eq((mergedText.match(/BEGIN:VCARD/g) || []).length, 4, '4 merged cards');
+  if (/^PHOTO/m.test(mergedText) || /^BDAY/m.test(mergedText)) throw new Error('stripped field present in merged vcf');
+  has(mergedText, 'NOTE:=SUM(1,1)');
+  has(mergedText, '100 Main St');
+
+  // Split .vcf into local .zip using CompressionStream
+  const [splitDl] = await Promise.all([p.waitForEvent('download'), click(p, 'vcard-split')]);
+  eq(splitDl.suggestedFilename(), 'contacts-split.zip');
+  const zipBuf = fs.readFileSync(await splitDl.path());
+  eq(zipBuf.readUInt32LE(0), 0x04034b50, 'ZIP local header signature');
+  let eocd = -1;
+  for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('missing ZIP EOCD');
+  eq(zipBuf.readUInt16LE(eocd + 10), 4, '4 files in ZIP');
+  let cdPos = zipBuf.readUInt32LE(eocd + 16);
+  const zipEntries = [];
+  for (let i = 0; i < 4; i++) {
+    eq(zipBuf.readUInt32LE(cdPos), 0x02014b50, 'CD signature');
+    const method = zipBuf.readUInt16LE(cdPos + 10);
+    const crc = zipBuf.readUInt32LE(cdPos + 16);
+    const csize = zipBuf.readUInt32LE(cdPos + 20);
+    const usize = zipBuf.readUInt32LE(cdPos + 24);
+    const nlen = zipBuf.readUInt16LE(cdPos + 28);
+    const xlen = zipBuf.readUInt16LE(cdPos + 30);
+    const clen = zipBuf.readUInt16LE(cdPos + 32);
+    const localOff = zipBuf.readUInt32LE(cdPos + 42);
+    const name = zipBuf.subarray(cdPos + 46, cdPos + 46 + nlen).toString('utf8');
+    cdPos += 46 + nlen + xlen + clen;
+    eq(zipBuf.readUInt32LE(localOff), 0x04034b50, 'local header');
+    const dataStart = localOff + 30 + zipBuf.readUInt16LE(localOff + 26) + zipBuf.readUInt16LE(localOff + 28);
+    const compressed = zipBuf.subarray(dataStart, dataStart + csize);
+    const plain = method === 0 ? compressed : method === 8 ? zlib.inflateRawSync(compressed) : (() => { throw new Error('unexpected zip method ' + method); })();
+    eq(plain.length, usize, 'uncompressed size');
+    eq(zlib.crc32(plain) >>> 0, crc, 'CRC-32');
+    zipEntries.push({ name, content: plain.toString('utf8') });
+  }
+  eq(new Set(zipEntries.map(e => e.name.toLowerCase())).size, 4, 'unique filenames in ZIP');
+  if (!zipEntries.every(e => e.name.endsWith('.vcf') && e.content.includes('BEGIN:VCARD') && !/^PHOTO/m.test(e.content))) {
+    throw new Error('invalid split card in ZIP');
+  }
+  const jorgEntry = zipEntries.find(e => e.content.includes('J=C3=B6rg'));
+  if (!jorgEntry) throw new Error('missing Jörg card in ZIP');
+  has(jorgEntry.content, 'END:VCARD');
+
+  // Clear wipes loaded contacts from memory
+  await click(p, 'vcard-clear');
+  eq(await txt(p, 'vcard-summary'), '', 'summary cleared');
+  eq(await txt(p, 'vcard-count'), 'No contacts loaded yet.', 'count cleared');
+  eq(await p.locator('#vcard-csv').isDisabled(), true, 'export disabled after clear');
+  eq(await p.locator('#vcard-files').isHidden(), true, 'file list hidden after clear');
+
+  // Paste textarea & sample offline check
+  await p.context().setOffline(true);
+  await fill(p, 'vcard-input', 'BEGIN:VCARD\nVERSION:3.0\nFN:Sam Pace\nEMAIL:sam@example.net\nEND:VCARD');
+  await p.waitForFunction(() => document.querySelector('#vcard-summary').textContent.includes('Parsed 1 contact'));
+  await click(p, 'vcard-sample');
+  has(await txt(p, 'vcard-summary'), 'Parsed 3 contacts');
+
+  // Fits at 320px mobile viewport without horizontal overflow
+  await p.setViewportSize({ width: 320, height: 700 });
+  await p.waitForTimeout(150);
+  const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 1) throw new Error('mobile overflow px=' + overflow);
+});
 // extras
 t('csvjson', async p => { await fill(p,'csv-input','name,age\n"Smith, J",30\nBob,25'); await click(p,'csv-to-json'); const o = JSON.parse(await txt(p,'csv-output')); eq(o[0].name,'Smith, J'); eq(String(o[1].age),'25'); await fill(p,'csv-input','[{"a":1,"b":"x y"},{"a":2,"b":"z"}]'); await click(p,'json-to-csv'); has((await txt(p,'csv-output')).replace(/\r/g,''),'a,b\n1,x y\n2,z'); });
 t('cron', async p => { await fill(p,'cron-input','*/15 9-17 * * 1-5'); await p.waitForTimeout(250); const s=(await txt(p,'cron-output')).toLowerCase(); has(s,'15'); has(s,'monday'); });
