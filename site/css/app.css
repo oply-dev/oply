@@ -1013,3 +1013,8 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .vc-table th { inline-size: auto; white-space: nowrap; }
 .vc-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface); }
 .vc-table td { min-inline-size: 7.5rem; max-inline-size: 20rem; white-space: pre-line; overflow-wrap: anywhere; }
+
+/* ── Passport & ID photo maker (js/images.js) ─────────────────────────────── */
+.redact-stage canvas.passport-canvas { cursor: grab; max-block-size: 420px; }
+.redact-stage canvas.passport-canvas:active { cursor: grabbing; }
+.passport-range-label { justify-content: space-between; gap: 8px; }

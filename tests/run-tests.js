@@ -470,6 +470,111 @@ t('imgcrop', async p => {
   eq((await exported('webp')).toString('ascii', 8, 12), 'WEBP');
   eq(requests.length, 0, 'network requests while cropping');
 });
+t('passport', async p => {
+  const { PDFDocument } = require('../site/vendor/pdf-lib.min.js');
+  const requests = [];
+  const origin = new URL(p.url()).origin;
+  const onReq = r => { if (/^https?:/.test(r.url()) && !r.url().startsWith(origin + '/')) requests.push(r.url()); };
+  p.on('request', onReq);
+
+  const presets = await p.locator('#passport-preset option').evaluateAll(opts => opts.map(o => o.value));
+  for (const id of ['us', 'eu', 'india-oci', 'ca', 'jp', 'cn', 'custom']) {
+    if (!presets.includes(id)) throw new Error('missing preset ' + id);
+  }
+
+  await p.setInputFiles('#passport-file', path.join(FX, 'photo.png'));
+  await p.waitForSelector('#passport-download-single:enabled');
+  has(await txt(p, 'passport-target-info'), '600 × 600 px at 300 DPI');
+  has(await txt(p, 'passport-dpi'), 'Resolution looks good');
+  has(await txt(p, 'passport-sheet-info'), 'Fits 6 photos (2 × 3) on 1200 × 1800 px');
+
+  // Zoom in triggers low-DPI warning
+  await p.locator('#passport-zoom').fill('1.6');
+  await p.locator('#passport-zoom').dispatchEvent('input');
+  has(await txt(p, 'passport-dpi'), 'below 300 DPI');
+
+  // Reset, fine rotate, 90° turn, drag & keyboard pan
+  await click(p, 'passport-reset');
+  has(await txt(p, 'passport-dpi'), 'Resolution looks good');
+  await p.locator('#passport-angle').fill('2.5');
+  await p.locator('#passport-angle').dispatchEvent('input');
+  has(await txt(p, 'passport-angle-val'), '2.5°');
+  await click(p, 'passport-right');
+  const cv = p.locator('#passport-canvas');
+  const box = await cv.boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2 + 10, { steps: 3 });
+  await p.mouse.up();
+  await cv.press('Shift+ArrowRight');
+  await click(p, 'passport-reset');
+
+  // Single PNG export (600×600, EXIF stripped)
+  await p.selectOption('#passport-format', 'image/png');
+  const [singlePngDl] = await Promise.all([p.waitForEvent('download'), click(p, 'passport-download-single')]);
+  const singlePng = fs.readFileSync(await singlePngDl.path());
+  eq(singlePng.readUInt32BE(0), 0x89504e47, 'single PNG signature');
+  eq(singlePng.readUInt32BE(16), 600, 'US PNG width');
+  eq(singlePng.readUInt32BE(20), 600, 'US PNG height');
+  if (singlePng.includes(Buffer.from('eXIf')) || singlePng.includes(Buffer.from('tEXt'))) throw new Error('metadata left in PNG');
+
+  // Single JPEG export
+  await p.selectOption('#passport-format', 'image/jpeg');
+  const [singleJpgDl] = await Promise.all([p.waitForEvent('download'), click(p, 'passport-download-single')]);
+  const singleJpg = fs.readFileSync(await singleJpgDl.path());
+  eq(singleJpg.readUInt16BE(0), 0xffd8, 'single JPEG signature');
+
+  // 4×6 Sheet PNG (1200×1800 at 300 DPI)
+  const [sheetPngDl] = await Promise.all([p.waitForEvent('download'), click(p, 'passport-sheet-png')]);
+  const sheetPng = fs.readFileSync(await sheetPngDl.path());
+  eq(sheetPng.readUInt32BE(0), 0x89504e47, 'sheet PNG signature');
+  eq(sheetPng.readUInt32BE(16), 1200, '4x6 sheet width');
+  eq(sheetPng.readUInt32BE(20), 1800, '4x6 sheet height');
+
+  // 4×6 Sheet PDF (288×432 pt = 4×6 in at 72 pt/in)
+  const [sheetPdfDl] = await Promise.all([p.waitForEvent('download'), click(p, 'passport-sheet-pdf')]);
+  const sheetPdf = fs.readFileSync(await sheetPdfDl.path());
+  eq(sheetPdf.toString('ascii', 0, 4), '%PDF', 'sheet PDF signature');
+  const doc = await PDFDocument.load(sheetPdf);
+  const pg = doc.getPage(0);
+  eq(Math.round(pg.getWidth()), 288, 'PDF width pt (4 in)');
+  eq(Math.round(pg.getHeight()), 432, 'PDF height pt (6 in)');
+
+  // EU/UK/India 35×45 mm preset + A4 & Letter sheet checks
+  await p.selectOption('#passport-preset', 'eu');
+  has(await txt(p, 'passport-target-info'), '413 × 531 px at 300 DPI');
+  await p.selectOption('#passport-sheet', 'a4');
+  await fill(p, 'passport-gap', '2');
+  has(await txt(p, 'passport-sheet-info'), '2480 × 3508 px');
+  await p.selectOption('#passport-sheet', 'letter');
+  has(await txt(p, 'passport-sheet-info'), '2550 × 3300 px');
+  await p.selectOption('#passport-format', 'image/png');
+  const [euPngDl] = await Promise.all([p.waitForEvent('download'), click(p, 'passport-download-single')]);
+  const euPng = fs.readFileSync(await euPngDl.path());
+  eq(euPng.readUInt32BE(16), 413, 'EU PNG width');
+  eq(euPng.readUInt32BE(20), 531, 'EU PNG height');
+
+  // Custom preset (40×50 mm -> 472×591 px at 300 DPI)
+  await p.selectOption('#passport-preset', 'custom');
+  await fill(p, 'passport-custom-w', '40');
+  await fill(p, 'passport-custom-h', '50');
+  has(await txt(p, 'passport-target-info'), '472 × 591 px at 300 DPI');
+
+  // 320px mobile overflow check
+  await p.setViewportSize({ width: 320, height: 700 });
+  await p.waitForTimeout(150);
+  const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (overflow > 1) throw new Error('mobile overflow px=' + overflow);
+
+  // Clear wipes loaded photo and disables exports
+  await click(p, 'passport-clear');
+  eq(await p.locator('#passport-download-single').isDisabled(), true, 'single disabled after clear');
+  eq(await p.locator('#passport-sheet-png').isDisabled(), true, 'sheet disabled after clear');
+  eq(await p.locator('#passport-canvas').isHidden(), true, 'canvas hidden after clear');
+
+  p.off('request', onReq);
+  eq(requests.length, 0, 'external requests while making passport photo');
+});
 t('whiteboard', async p => { const c = p.locator('#wb-canvas'); const bb = await c.boundingBox(); await p.mouse.move(bb.x+20,bb.y+20); await p.mouse.down(); await p.mouse.move(bb.x+120,bb.y+90,{steps:8}); await p.mouse.up();
   const nonblank = await c.evaluate(cv => { const d = cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data; for (let i=3;i<d.length;i+=4) if(d[i]>0 && !(d[i-3]>250&&d[i-2]>250&&d[i-1]>250)) return true; return false; }); if(!nonblank) throw new Error('canvas blank after draw'); });
 t('colorpicker', async p => { await fill(p,'color-hex','#ff0000'); await p.locator('#color-hex').blur(); await p.waitForTimeout(200); has((await txt(p,'color-rgb')).replace(/\s/g,''),'255,0,0'); has((await txt(p,'color-hsl')).replace(/\s/g,''),'0,100%,50%'); });
