@@ -313,6 +313,126 @@ const pdfsplit = {
     };
   },
 };
+// Lay out the label in the viewer's coordinates, then undo the clockwise
+// page rotation to get the baseline in the PDF's original coordinate system.
+function drawPageNumber(page, text, { font, size, margin, position, degrees }) {
+  const { x, y, width, height } = page.getCropBox();
+  const angle = ((page.getRotation().angle % 360) + 360) % 360;
+  const sideways = angle === 90 || angle === 270;
+  const w = sideways ? height : width, h = sideways ? width : height;
+  const labelWidth = font.widthOfTextAtSize(text, size);
+  const ascent = font.heightAtSize(size, { descender: false });
+  const labelHeight = font.heightAtSize(size);
+  if (labelWidth + 2 * margin > w || labelHeight + 2 * margin > h)
+    throw Error("Page number does not fit. Reduce the font size or margin.");
+  const [edge, align] = position.split("-");
+  const left = align === "left" ? margin : align === "right" ? w - margin - labelWidth : (w - labelWidth) / 2;
+  const bottom = edge === "top" ? h - margin - ascent : margin + labelHeight - ascent;
+  const [dx, dy] = {
+    0: [left, bottom],
+    90: [width - bottom, left],
+    180: [width - left, height - bottom],
+    270: [bottom, height - left],
+  }[angle];
+  page.drawText(text, { x: x + dx, y: y + dy, font, size, rotate: degrees(angle) });
+}
+
+const pdfnumber = {
+  id: "pdfnumber",
+  name: "Add page numbers to PDF",
+  desc: "Number selected PDF pages with a custom position and format.",
+  category: "PDF",
+  icon: "1/3",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "PDF and pages",
+        body: `<div class="field"><label for="pdfnumber-file">Choose a PDF</label><input id="pdfnumber-file" type="file" accept="application/pdf,.pdf"></div>
+          <div class="field"><label for="pdfnumber-ranges">Pages to number (blank for all)</label><input id="pdfnumber-ranges" placeholder="e.g. 1-3,5"></div>
+          <label class="check"><input id="pdfnumber-skip" type="checkbox"> Skip first page</label>`,
+        foot: '<p class="hint">Unselected pages stay in the PDF and do not count toward the numbering.</p>',
+      }),
+      pane("out", {
+        title: "Numbering",
+        body: `<div class="row">
+            <div class="field grow"><label for="pdfnumber-position">Position</label><select id="pdfnumber-position">
+              <option value="top-left">Top left</option><option value="top-center">Top center</option><option value="top-right">Top right</option>
+              <option value="bottom-left">Bottom left</option><option value="bottom-center" selected>Bottom center</option><option value="bottom-right">Bottom right</option>
+            </select></div>
+            <div class="field grow"><label for="pdfnumber-format">Format</label><select id="pdfnumber-format">
+              <option value="number">1</option><option value="page">Page 1</option><option value="of">Page 1 of N</option><option value="slash">1 / N</option>
+            </select></div>
+          </div>
+          <div class="grid-three">
+            <div class="field"><label for="pdfnumber-start">Start number</label><input id="pdfnumber-start" type="number" min="1" max="999999" value="1" required></div>
+            <div class="field"><label for="pdfnumber-size">Font size (pt)</label><input id="pdfnumber-size" type="number" min="6" max="288" value="12" required></div>
+            <div class="field"><label for="pdfnumber-margin">Margin (pt)</label><input id="pdfnumber-margin" type="number" min="0" value="24" required></div>
+          </div>
+          <span class="hint">N is the last number in the sequence.</span>
+          <div id="pdfnumber-result" role="status"></div>
+          <div id="pdfnumber-error" class="error" role="alert"></div>`,
+        foot: '<button id="pdfnumber-run" class="button primary" disabled>Download numbered PDF</button>',
+      }),
+    );
+    const panel = $(root, ".io");
+    const field = (name) => $(panel, "#pdfnumber-" + name);
+    const run = field("run"), result = field("result"), error = field("error");
+    const inputs = panel.querySelectorAll("input, select");
+    const clear = () => { result.textContent = error.textContent = ""; };
+    // Load the bundled library before reading a file, including when offline.
+    const engine = lib();
+    engine.then(() => {
+      run.disabled = false;
+      panel.oninput = clear;
+    }).catch(() => {
+      error.textContent = "Could not load the PDF library. Reopen this tool when online.";
+    });
+    run.onclick = async () => {
+      clear();
+      const file = field("file").files[0];
+      if (!file) {
+        error.textContent = "Choose a PDF first.";
+        return;
+      }
+      for (const input of inputs) if (!input.reportValidity()) return;
+      run.disabled = true;
+      inputs.forEach((input) => { input.disabled = true; });
+      result.textContent = "Numbering pages…";
+      try {
+        const { PDFDocument, StandardFonts, degrees } = await engine;
+        const pdf = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+        const count = pdf.getPageCount();
+        if (!count) throw Error("Empty PDF");
+        const skip = field("skip").checked;
+        const indices = parseRanges(field("ranges").value, count)
+          .filter((i) => !skip || i !== 0).sort((a, b) => a - b);
+        if (!indices.length) throw Error("No pages selected. Change the range or turn off Skip first page.");
+        const start = field("start").valueAsNumber, last = start + indices.length - 1;
+        const format = field("format").value;
+        const options = {
+          font: await pdf.embedFont(StandardFonts.Helvetica), degrees,
+          size: field("size").valueAsNumber, margin: field("margin").valueAsNumber,
+          position: field("position").value,
+        };
+        indices.forEach((index, offset) => {
+          const n = start + offset;
+          const text = { number: String(n), page: `Page ${n}`, of: `Page ${n} of ${last}`, slash: `${n} / ${last}` }[format];
+          drawPageNumber(pdf.getPage(index), text, options);
+        });
+        download(await pdf.save(), `${file.name.replace(/\.pdf$/i, "")}-numbered.pdf`, "application/pdf");
+        result.textContent = `Numbered ${indices.length} of ${count} page${count === 1 ? "" : "s"}.`;
+      } catch (e) {
+        result.textContent = "No PDF created.";
+        error.textContent = /^(Use ranges|Pages must|No pages selected|Page number does not fit)/.test(e.message) ? e.message
+          : /encrypt/i.test(e.message) ? "This PDF is encrypted. Use the Unlock PDF tool first."
+          : "Could not read this PDF. Check that it is valid.";
+      } finally {
+        inputs.forEach((input) => { input.disabled = false; });
+        run.disabled = false;
+      }
+    };
+  },
+};
 const pdforganize = {
   id: "pdforganize",
   name: "Organize PDF pages",
@@ -733,4 +853,4 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, pdforganize, pdfcompress, pdftext, pdfwatermark, pdfunlock, pdfmeta, img2pdf, ocr];
+export const pdfTools = [pdfmerge, pdfsplit, pdfnumber, pdforganize, pdfcompress, pdftext, pdfwatermark, pdfunlock, pdfmeta, img2pdf, ocr];

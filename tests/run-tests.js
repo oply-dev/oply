@@ -534,6 +534,67 @@ t('pdfcompress', async p => {
   has(await txt(p, 'pdfcompress-error'), 'encrypted');
   p.off('request', onRequest); eq(requests.length, 0, 'external requests');
 });
+t('pdfnumber', async p => {
+  const { PDFDocument, PDFArray, degrees, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
+  const source = await PDFDocument.create();
+  for (const angle of [0, 90, 270]) {
+    const page = source.addPage([640, 460]);
+    page.setCropBox(10, 20, 600, 400);
+    page.setRotation(degrees(angle));
+    page.drawText('Original');
+  }
+  const buffer = Buffer.from(await source.save());
+  await p.waitForSelector('#pdfnumber-run:enabled');
+  await p.context().setOffline(true);
+  const requests = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+  await p.setInputFiles('#pdfnumber-file', { name: 'report.PDF', mimeType: 'application/pdf', buffer });
+  async function number() {
+    const [d] = await Promise.all([p.waitForEvent('download'), p.press('#pdfnumber-run', 'Enter')]);
+    eq(d.suggestedFilename(), 'report-numbered.pdf');
+    const pdf = await PDFDocument.load(fs.readFileSync(await d.path()));
+    eq(pdf.getPageCount(), 3, 'all pages retained');
+    return pdf.getPages().map(page => {
+      const contents = page.node.Contents();
+      const streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+      const ops = streams.map(s => Buffer.from(decodePDFRawStream(pdf.context.lookup(s)).decode()).toString('latin1')).join('');
+      const labels = Array.from(ops.matchAll(/<([0-9A-F]+)> Tj/g), m => Buffer.from(m[1], 'hex').toString());
+      eq(labels.shift(), 'Original', 'original text preserved');
+      const matrix = Array.from(ops.matchAll(/^(.+) Tm$/gm)).pop()[1].split(' ').map(Number);
+      return { text: labels.join(''), matrix: matrix.map(Math.round), angle: page.getRotation().angle };
+    });
+  }
+  await p.selectOption('#pdfnumber-position', 'top-left');
+  await fill(p, 'pdfnumber-margin', '30');
+  const pages = await number();
+  eq(pages.map(pg => pg.text).join(','), '1,2,3');
+  eq(pages.map(pg => pg.angle).join(','), '0,90,270', 'rotation preserved');
+  // Top left of the visible crop box, with upright text in each orientation.
+  const baseline = pages[0].matrix[5];
+  if (baseline < 378 || baseline >= 390) throw Error('wrong top margin');
+  eq(pages[0].matrix.join(','), '1,0,0,1,40,' + baseline);
+  eq(pages[1].matrix.join(','), '0,1,-1,0,' + (430 - baseline) + ',50');
+  eq(pages[2].matrix.join(','), '0,-1,1,0,' + (baseline + 190) + ',390');
+  await p.check('#pdfnumber-skip');
+  await fill(p, 'pdfnumber-start', '5');
+  await fill(p, 'pdfnumber-ranges', '3,1-2,3');
+  await p.selectOption('#pdfnumber-format', 'of');
+  eq((await number()).map(pg => pg.text).join(','), ',Page 5 of 6,Page 6 of 6');
+  has(await txt(p, 'pdfnumber-result'), '2 of 3 pages');
+  async function expectError(message) {
+    await click(p, 'pdfnumber-run');
+    await p.waitForSelector('#pdfnumber-error:not(:empty)');
+    has(await txt(p, 'pdfnumber-error'), message);
+  }
+  await fill(p, 'pdfnumber-ranges', '1');
+  await expectError('No pages selected');
+  await p.setInputFiles('#pdfnumber-file', path.join(FX, 'locked.pdf'));
+  await expectError('encrypted');
+  await p.setInputFiles('#pdfnumber-file', { name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a PDF') });
+  await expectError('Could not read');
+  eq(requests.length, 0, 'no network requests while numbering');
+});
+
 t('pdfwatermark', async p => {
   const { PDFDocument, PDFArray, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
   await p.waitForFunction(() => !!navigator.serviceWorker.controller);
