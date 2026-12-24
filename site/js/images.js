@@ -1,4 +1,4 @@
-import { $, esc, download, fmt, copyButton, clamp, io, pane } from "./common.js";
+import { $, esc, download, fmt, copyButton, clamp, loadScript, io, pane } from "./common.js";
 const imgcompress = {
   id: "imgcompress",
   name: "Image compressor & resizer",
@@ -605,4 +605,583 @@ const colorpicker = {
     apply([58, 128, 103]);
   },
 };
-export const imageTools = [imgcompress, imgcrop, whiteboard, colorpicker];
+const PASSPORT_DPI = 300;
+const MM_PER_IN = 25.4;
+const PASSPORT_PRESETS = [
+  { id: "us", label: "US Passport / Visa (2 × 2 in)", width: 2, height: 2, unit: "in", headMin: 0.5, headMax: 0.69, eyeTopMin: 0.31, eyeTopMax: 0.44 },
+  { id: "eu", label: "EU / Schengen / UK / India Passport (35 × 45 mm)", width: 35, height: 45, unit: "mm", headMin: 0.64, headMax: 0.76, eyeTopMin: 0.35, eyeTopMax: 0.46 },
+  { id: "india-oci", label: "India OCI / Visa (2 × 2 in)", width: 2, height: 2, unit: "in", headMin: 0.5, headMax: 0.69, eyeTopMin: 0.31, eyeTopMax: 0.44 },
+  { id: "ca", label: "Canada Passport (50 × 70 mm)", width: 50, height: 70, unit: "mm", headMin: 0.44, headMax: 0.51, eyeTopMin: 0.33, eyeTopMax: 0.45 },
+  { id: "jp", label: "Japan Passport (35 × 45 mm)", width: 35, height: 45, unit: "mm", headMin: 0.71, headMax: 0.8, eyeTopMin: 0.35, eyeTopMax: 0.46 },
+  { id: "cn", label: "China Passport (33 × 48 mm)", width: 33, height: 48, unit: "mm", headMin: 0.58, headMax: 0.69, eyeTopMin: 0.34, eyeTopMax: 0.46 },
+  { id: "custom", label: "Custom size (mm / in)", width: 35, height: 45, unit: "mm", headMin: 0.55, headMax: 0.7, eyeTopMin: 0.32, eyeTopMax: 0.45 },
+];
+const PASSPORT_SHEETS = {
+  "4x6": { label: "4 × 6 in", widthIn: 4, heightIn: 6 },
+  a4: { label: "A4 (210 × 297 mm)", widthIn: 210 / MM_PER_IN, heightIn: 297 / MM_PER_IN },
+  letter: { label: "US Letter (8.5 × 11 in)", widthIn: 8.5, heightIn: 11 },
+};
+
+const toInches = (value, unit) => (unit === "in" ? value : value / MM_PER_IN);
+const passportPixels = (width, height, unit) => ({
+  w: Math.max(1, Math.round(toInches(width, unit) * PASSPORT_DPI)),
+  h: Math.max(1, Math.round(toInches(height, unit) * PASSPORT_DPI)),
+});
+const sheetPixels = (sheet) => ({
+  w: Math.round(sheet.widthIn * PASSPORT_DPI),
+  h: Math.round(sheet.heightIn * PASSPORT_DPI),
+});
+const canvasBlob = (canvas, type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+
+function renderPassportPhoto(targetCtx, image, outW, outH, state) {
+  const { quarterTurns, fineAngle, zoom, panX, panY, brightness, contrast } = state;
+  const imgW = quarterTurns % 2 === 0 ? image.width : image.height;
+  const imgH = quarterTurns % 2 === 0 ? image.height : image.width;
+  const scale = Math.max(outW / imgW, outH / imgH) * zoom;
+  const rad = ((quarterTurns * 90 + fineAngle) * Math.PI) / 180;
+  targetCtx.save();
+  targetCtx.fillStyle = "#ffffff";
+  targetCtx.fillRect(0, 0, outW, outH);
+  targetCtx.translate(outW / 2 + panX * outW, outH / 2 + panY * outH);
+  targetCtx.rotate(rad);
+  targetCtx.scale(scale, scale);
+  targetCtx.filter = brightness === 100 && contrast === 100 ? "none" : `brightness(${brightness}%) contrast(${contrast}%)`;
+  targetCtx.drawImage(image, -image.width / 2, -image.height / 2);
+  targetCtx.restore();
+}
+
+function sheetLayout(sheetW, sheetH, tileW, tileH, gapPx) {
+  const cols = Math.floor((sheetW + gapPx) / (tileW + gapPx));
+  const rows = Math.floor((sheetH + gapPx) / (tileH + gapPx));
+  if (cols < 1 || rows < 1) return { cols: 0, rows: 0, count: 0, startX: 0, startY: 0 };
+  const gridW = cols * tileW + (cols - 1) * gapPx;
+  const gridH = rows * tileH + (rows - 1) * gapPx;
+  return {
+    cols,
+    rows,
+    count: cols * rows,
+    startX: Math.floor((sheetW - gridW) / 2),
+    startY: Math.floor((sheetH - gridH) / 2),
+  };
+}
+
+const passport = {
+  id: "passport",
+  name: "Passport & ID photo maker",
+  desc: "Crop passport, visa, or ID photos locally and build 300 DPI print sheets.",
+  category: "Images",
+  icon: "id",
+  render(root) {
+    const presetOpts = PASSPORT_PRESETS.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("");
+    const sheetOpts = Object.entries(PASSPORT_SHEETS).map(([k, s]) => `<option value="${k}">${esc(s.label)}</option>`).join("");
+    root.innerHTML = io(
+      pane("in", {
+        title: "Photo & framing",
+        tools: '<span class="hint" id="passport-src-size"></span>',
+        body: `<div class="field"><label for="passport-file">Choose a photo (JPG, PNG, or WebP)</label><input id="passport-file" type="file" accept="image/*"><span class="hint">EXIF orientation is honored automatically. Your photo never leaves this browser.</span></div>
+          <div class="redact-stage stack">
+            <span id="passport-empty" class="hint">Your photo and framing guides will appear here.</span>
+            <canvas id="passport-canvas" class="passport-canvas" width="760" height="580" tabindex="0" aria-label="Passport photo framing canvas" aria-describedby="passport-help passport-status" hidden></canvas>
+          </div>
+          <p id="passport-help" class="hint">Drag to pan, or focus the canvas and use arrow keys (hold Shift for larger steps). Framing guides are never exported.</p>
+          <div id="passport-dpi" class="notice" role="status" hidden></div>
+          <div class="grid-two">
+            <div class="field"><label class="passport-range-label" for="passport-zoom"><span>Zoom</span><span id="passport-zoom-val">100%</span></label><input id="passport-zoom" type="range" min="0.5" max="5" step="0.02" value="1"></div>
+            <div class="field"><label class="passport-range-label" for="passport-angle"><span>Straighten</span><span id="passport-angle-val">0.0°</span></label><input id="passport-angle" type="range" min="-15" max="15" step="0.5" value="0"></div>
+          </div>
+          <div class="row">
+            <div class="button-group">
+              <button type="button" class="button small" id="passport-left">Rotate 90° left</button>
+              <button type="button" class="button small" id="passport-right">Rotate 90° right</button>
+              <button type="button" class="button small quiet" id="passport-reset">Reset framing</button>
+            </div>
+            <label class="check"><input type="checkbox" id="passport-guides" checked> Show guides</label>
+          </div>
+          <fieldset class="har-opts">
+            <legend>Subtle lighting only (avoid altering appearance)</legend>
+            <div class="grid-two">
+              <div class="field"><label class="passport-range-label" for="passport-brightness"><span>Brightness</span><span id="passport-brightness-val">100%</span></label><input id="passport-brightness" type="range" min="70" max="130" step="1" value="100"></div>
+              <div class="field"><label class="passport-range-label" for="passport-contrast"><span>Contrast</span><span id="passport-contrast-val">100%</span></label><input id="passport-contrast" type="range" min="70" max="130" step="1" value="100"></div>
+            </div>
+          </fieldset>`,
+        foot: '<span id="passport-status" class="status" role="status" aria-live="polite"></span>',
+      }),
+      pane("out", {
+        title: "Size & exports",
+        tools: '<button type="button" class="button small quiet" id="passport-clear">Clear</button>',
+        body: `<div class="field"><label for="passport-preset">Country / ID preset</label><select id="passport-preset">${presetOpts}</select></div>
+          <div id="passport-custom-fields" class="grid-three" hidden>
+            <div class="field"><label for="passport-custom-w">Width</label><input id="passport-custom-w" type="number" min="1" step="0.5" value="35"></div>
+            <div class="field"><label for="passport-custom-h">Height</label><input id="passport-custom-h" type="number" min="1" step="0.5" value="45"></div>
+            <div class="field"><label for="passport-custom-unit">Unit</label><select id="passport-custom-unit"><option value="mm">mm</option><option value="in">in</option></select></div>
+          </div>
+          <p id="passport-target-info" class="hint"></p>
+          <fieldset class="har-opts">
+            <legend>Single digital photo (300 DPI)</legend>
+            <div class="grid-two">
+              <div class="field"><label for="passport-format">Format</label><select id="passport-format"><option value="image/jpeg">JPEG</option><option value="image/png">PNG</option></select></div>
+              <div class="field"><label for="passport-maxkb">Max size check</label><select id="passport-maxkb"><option value="0">None</option><option value="240">240 KB</option><option value="500">500 KB</option><option value="1024">1 MB</option><option value="2048">2 MB</option></select></div>
+            </div>
+            <div class="field" id="passport-quality-field"><label for="passport-quality">JPEG quality: <span id="passport-quality-val">92%</span></label><input id="passport-quality" type="range" min="40" max="100" step="1" value="92"></div>
+            <div><button type="button" class="button primary" id="passport-download-single" disabled>Download single photo</button></div>
+            <p id="passport-size-note" class="hint" role="status"></p>
+          </fieldset>
+          <fieldset class="har-opts">
+            <legend>Printable sheet (300 DPI)</legend>
+            <div class="grid-two">
+              <div class="field"><label for="passport-sheet">Paper size</label><select id="passport-sheet">${sheetOpts}</select></div>
+              <div class="field"><label for="passport-gap">Gap (mm)</label><input id="passport-gap" type="number" min="0" max="10" step="0.5" value="0"></div>
+            </div>
+            <label class="check"><input type="checkbox" id="passport-cutmarks" checked> Hairline cut marks</label>
+            <p id="passport-sheet-info" class="hint"></p>
+            <div class="button-group">
+              <button type="button" class="button small" id="passport-sheet-png" disabled>Sheet PNG</button>
+              <button type="button" class="button small" id="passport-sheet-jpg" disabled>Sheet JPEG</button>
+              <button type="button" class="button small" id="passport-sheet-pdf" disabled>Sheet PDF</button>
+            </div>
+          </fieldset>
+          <div class="notice">Check your issuing authority’s current rules before submitting (neutral background, no glasses where restricted, no AI edits or retouching). Print PDF sheets at <strong>100% / Actual size</strong> (disable Fit to page).</div>
+          <div id="passport-error" class="error" role="alert"></div>`,
+        foot: '<span class="hint">EXIF and GPS metadata are stripped on export. Zero uploads, zero watermarks.</span>',
+      }),
+    );
+
+    const el = (id) => $(root, "#passport-" + id);
+    const canvas = el("canvas");
+    const ctx = canvas.getContext("2d");
+    const presetSel = el("preset");
+    const customFields = el("custom-fields");
+    const customW = el("custom-w");
+    const customH = el("custom-h");
+    const customUnit = el("custom-unit");
+    const sheetSel = el("sheet");
+    const gapInput = el("gap");
+    const cutmarks = el("cutmarks");
+    const formatSel = el("format");
+    const maxKbSel = el("maxkb");
+    const qualityInput = el("quality");
+    const qualityField = el("quality-field");
+    const guidesChk = el("guides");
+    const dpiBox = el("dpi");
+    const status = el("status");
+    const errorBox = el("error");
+    const sizeNote = el("size-note");
+    const sheetInfo = el("sheet-info");
+    const targetInfo = el("target-info");
+    const singleBtn = el("download-single");
+    const sheetPngBtn = el("sheet-png");
+    const sheetJpgBtn = el("sheet-jpg");
+    const sheetPdfBtn = el("sheet-pdf");
+    const frameControls = [el("zoom"), el("angle"), el("left"), el("right"), el("reset"), el("brightness"), el("contrast"), guidesChk];
+    const controller = new AbortController();
+    const on = (target, type, fn) => target.addEventListener(type, fn, { signal: controller.signal });
+
+    let image = null;
+    let sourceName = "passport";
+    let drag = null;
+    let version = 0;
+    const state = { quarterTurns: 0, fineAngle: 0, zoom: 1, panX: 0, panY: 0, brightness: 100, contrast: 100 };
+
+    function currentPreset() {
+      const base = PASSPORT_PRESETS.find((p) => p.id === presetSel.value) || PASSPORT_PRESETS[0];
+      if (base.id !== "custom") {
+        const px = passportPixels(base.width, base.height, base.unit);
+        return { ...base, ...px };
+      }
+      const unit = customUnit.value === "in" ? "in" : "mm";
+      const minVal = unit === "in" ? 0.5 : 10;
+      const maxVal = unit === "in" ? 8 : 200;
+      const width = clamp(Number(customW.value) || 35, minVal, maxVal);
+      const height = clamp(Number(customH.value) || 45, minVal, maxVal);
+      const px = passportPixels(width, height, unit);
+      return { ...base, width, height, unit, ...px };
+    }
+
+    function cropRectInPreview(preset) {
+      const pad = 52;
+      const maxW = canvas.width - pad * 2;
+      const maxH = canvas.height - pad * 2;
+      const s = Math.min(maxW / preset.w, maxH / preset.h);
+      const w = preset.w * s;
+      const h = preset.h * s;
+      return { x: (canvas.width - w) / 2, y: (canvas.height - h) / 2, w, h };
+    }
+
+    function effectiveDpi(preset) {
+      if (!image) return 0;
+      const imgW = state.quarterTurns % 2 === 0 ? image.width : image.height;
+      const imgH = state.quarterTurns % 2 === 0 ? image.height : image.width;
+      const scale = Math.max(preset.w / imgW, preset.h / imgH) * state.zoom;
+      return Math.round(PASSPORT_DPI / scale);
+    }
+
+    function updateInfo() {
+      const preset = currentPreset();
+      customFields.hidden = preset.id !== "custom";
+      targetInfo.textContent = `Output: ${preset.width} × ${preset.height} ${preset.unit} (${preset.w} × ${preset.h} px at ${PASSPORT_DPI} DPI).`;
+      qualityField.hidden = formatSel.value !== "image/jpeg";
+
+      const sheet = PASSPORT_SHEETS[sheetSel.value] || PASSPORT_SHEETS["4x6"];
+      const sPx = sheetPixels(sheet);
+      const gapMm = clamp(Number(gapInput.value) || 0, 0, 10);
+      const gapPx = Math.round((gapMm / MM_PER_IN) * PASSPORT_DPI);
+      const layout = sheetLayout(sPx.w, sPx.h, preset.w, preset.h, gapPx);
+      sheetInfo.textContent = layout.count
+        ? `Fits ${layout.count} photo${layout.count === 1 ? "" : "s"} (${layout.cols} × ${layout.rows}) on ${sPx.w} × ${sPx.h} px.`
+        : "This photo size is larger than the selected sheet.";
+
+      const hasImg = !!image;
+      singleBtn.disabled = !hasImg;
+      sheetPngBtn.disabled = !hasImg || !layout.count;
+      sheetJpgBtn.disabled = !hasImg || !layout.count;
+      sheetPdfBtn.disabled = !hasImg || !layout.count;
+
+      if (!hasImg) {
+        dpiBox.hidden = true;
+        status.textContent = "";
+        delete status.dataset.state;
+        return;
+      }
+      const dpi = effectiveDpi(preset);
+      dpiBox.hidden = false;
+      if (dpi < PASSPORT_DPI) {
+        dpiBox.className = "notice warning";
+        dpiBox.textContent = `Resolution warning: cropped area is ~${dpi} DPI (below ${PASSPORT_DPI} DPI). Use a higher-resolution photo or zoom out.`;
+        status.dataset.state = "ok";
+        status.textContent = `${preset.w} × ${preset.h} px · ~${dpi} DPI`;
+      } else {
+        dpiBox.className = "notice";
+        dpiBox.textContent = `Resolution looks good: ~${dpi} DPI for ${preset.width} × ${preset.height} ${preset.unit}.`;
+        status.dataset.state = "ok";
+        status.textContent = `${preset.w} × ${preset.h} px · ~${dpi} DPI`;
+      }
+    }
+
+    function drawPreview() {
+      updateInfo();
+      if (!image) return;
+      const preset = currentPreset();
+      const box = cropRectInPreview(preset);
+      const imgW = state.quarterTurns % 2 === 0 ? image.width : image.height;
+      const imgH = state.quarterTurns % 2 === 0 ? image.height : image.width;
+      const scale = Math.max(box.w / imgW, box.h / imgH) * state.zoom;
+      const rad = ((state.quarterTurns * 90 + state.fineAngle) * Math.PI) / 180;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#1b1f33";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Draw photo across the whole preview area so outer context stays visible while panning.
+      ctx.save();
+      ctx.translate(box.x + box.w / 2 + state.panX * box.w, box.y + box.h / 2 + state.panY * box.h);
+      ctx.rotate(rad);
+      ctx.scale(scale, scale);
+      ctx.filter = state.brightness === 100 && state.contrast === 100 ? "none" : `brightness(${state.brightness}%) contrast(${state.contrast}%)`;
+      ctx.drawImage(image, -image.width / 2, -image.height / 2);
+      ctx.restore();
+
+      // Scrim outside the crop box.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, canvas.width, canvas.height);
+      ctx.rect(box.x, box.y, box.w, box.h);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
+      ctx.fill("evenodd");
+      ctx.restore();
+
+      // Outer crop border.
+      ctx.save();
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(box.x, box.y, box.w, box.h);
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(box.x, box.y, box.w, box.h);
+
+      if (guidesChk.checked) {
+        // Eye-line band.
+        const eyeY1 = box.y + box.h * preset.eyeTopMin;
+        const eyeY2 = box.y + box.h * preset.eyeTopMax;
+        ctx.fillStyle = "rgba(255, 212, 92, 0.16)";
+        ctx.fillRect(box.x, eyeY1, box.w, eyeY2 - eyeY1);
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = "rgba(255, 212, 92, 0.95)";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(box.x, eyeY1); ctx.lineTo(box.x + box.w, eyeY1);
+        ctx.moveTo(box.x, eyeY2); ctx.lineTo(box.x + box.w, eyeY2);
+        ctx.stroke();
+
+        // Centerline.
+        const cx = box.x + box.w / 2;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, box.y); ctx.lineTo(cx, box.y + box.h);
+        ctx.stroke();
+
+        // Head / crown-to-chin oval guide (centered around the eye band).
+        const targetHead = (preset.headMin + preset.headMax) / 2;
+        const headH = box.h * targetHead;
+        const headW = headH * 0.72;
+        const eyeMid = (eyeY1 + eyeY2) / 2;
+        const crownY = clamp(eyeMid - headH * 0.45, box.y + box.h * 0.04, box.y + box.h - headH);
+        const ovalCy = crownY + headH / 2;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(cx, ovalCy, headW / 2, headH / 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crown-to-chin range ticks along the left edge.
+        const minHeadY = crownY + box.h * preset.headMin;
+        const maxHeadY = Math.min(box.y + box.h - 2, crownY + box.h * preset.headMax);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "rgba(127, 227, 176, 0.95)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(box.x + 8, crownY); ctx.lineTo(box.x + 24, crownY);
+        ctx.moveTo(box.x + 8, minHeadY); ctx.lineTo(box.x + 20, minHeadY);
+        ctx.moveTo(box.x + 8, maxHeadY); ctx.lineTo(box.x + 20, maxHeadY);
+        ctx.stroke();
+
+        // Tiny readable guide labels.
+        ctx.font = "600 12px system-ui, sans-serif";
+        ctx.textBaseline = "middle";
+        const tag = (text, x, y, color) => {
+          const w = ctx.measureText(text).width + 10;
+          ctx.fillStyle = "rgba(19, 24, 52, 0.82)";
+          ctx.fillRect(x, y - 9, w, 18);
+          ctx.fillStyle = color;
+          ctx.fillText(text, x + 5, y);
+        };
+        tag("Eyes", box.x + box.w - 44, eyeMid, "#ffd45c");
+        tag(`Head ${Math.round(preset.headMin * 100)}–${Math.round(preset.headMax * 100)}%`, box.x + 28, crownY + 2, "#7fe3b0");
+      }
+      ctx.restore();
+    }
+
+    function syncControlLabels() {
+      el("zoom").value = String(state.zoom);
+      el("zoom-val").textContent = `${Math.round(state.zoom * 100)}%`;
+      el("angle").value = String(state.fineAngle);
+      el("angle-val").textContent = `${state.fineAngle.toFixed(1)}°`;
+      el("brightness").value = String(state.brightness);
+      el("brightness-val").textContent = `${state.brightness}%`;
+      el("contrast").value = String(state.contrast);
+      el("contrast-val").textContent = `${state.contrast}%`;
+      el("quality-val").textContent = `${qualityInput.value}%`;
+    }
+
+    function resetFraming() {
+      Object.assign(state, { quarterTurns: 0, fineAngle: 0, zoom: 1, panX: 0, panY: 0, brightness: 100, contrast: 100 });
+      syncControlLabels();
+      drawPreview();
+    }
+
+    function clearAll() {
+      version++;
+      image?.close();
+      image = drag = null;
+      sourceName = "passport";
+      el("file").value = "";
+      canvas.hidden = true;
+      el("empty").hidden = false;
+      el("src-size").textContent = "";
+      errorBox.textContent = "";
+      sizeNote.textContent = "";
+      frameControls.forEach((c) => { c.disabled = true; });
+      resetFraming();
+    }
+
+    function makeSingleCanvas(preset) {
+      const out = document.createElement("canvas");
+      out.width = preset.w;
+      out.height = preset.h;
+      renderPassportPhoto(out.getContext("2d"), image, preset.w, preset.h, state);
+      return out;
+    }
+
+    function makeSheetCanvas(preset) {
+      const sheetKey = sheetSel.value;
+      const sheet = PASSPORT_SHEETS[sheetKey] || PASSPORT_SHEETS["4x6"];
+      const sPx = sheetPixels(sheet);
+      const gapMm = clamp(Number(gapInput.value) || 0, 0, 10);
+      const gapPx = Math.round((gapMm / MM_PER_IN) * PASSPORT_DPI);
+      const layout = sheetLayout(sPx.w, sPx.h, preset.w, preset.h, gapPx);
+      if (!layout.count) throw new Error("Selected photo size does not fit on this sheet.");
+
+      const single = makeSingleCanvas(preset);
+      const sheetCanvas = document.createElement("canvas");
+      sheetCanvas.width = sPx.w;
+      sheetCanvas.height = sPx.h;
+      const sCtx = sheetCanvas.getContext("2d");
+      sCtx.fillStyle = "#ffffff";
+      sCtx.fillRect(0, 0, sPx.w, sPx.h);
+
+      for (let r = 0; r < layout.rows; r++) {
+        for (let c = 0; c < layout.cols; c++) {
+          const x = layout.startX + c * (preset.w + gapPx);
+          const y = layout.startY + r * (preset.h + gapPx);
+          sCtx.drawImage(single, x, y);
+          if (cutmarks.checked) {
+            sCtx.save();
+            sCtx.strokeStyle = "rgba(110, 110, 110, 0.7)";
+            sCtx.lineWidth = 1;
+            sCtx.strokeRect(x + 0.5, y + 0.5, preset.w - 1, preset.h - 1);
+            sCtx.restore();
+          }
+        }
+      }
+      return { canvas: sheetCanvas, sheet, sheetKey, layout };
+    }
+
+    on(el("file"), "change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const current = ++version;
+      errorBox.textContent = "";
+      sizeNote.textContent = "";
+      try {
+        const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+        if (current !== version) { bitmap.close(); return; }
+        image?.close();
+        image = bitmap;
+        sourceName = file.name.replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "-") || "passport";
+        el("src-size").textContent = `${bitmap.width} × ${bitmap.height} px`;
+        el("empty").hidden = true;
+        canvas.hidden = false;
+        frameControls.forEach((c) => { c.disabled = false; });
+        resetFraming();
+      } catch {
+        if (current === version) {
+          clearAll();
+          errorBox.textContent = "Choose a valid JPG, PNG, or WebP image.";
+        }
+      }
+    });
+
+    on(el("clear"), "click", clearAll);
+    on(el("reset"), "click", resetFraming);
+    on(el("left"), "click", () => { state.quarterTurns = (state.quarterTurns + 3) % 4; drawPreview(); });
+    on(el("right"), "click", () => { state.quarterTurns = (state.quarterTurns + 1) % 4; drawPreview(); });
+    on(el("zoom"), "input", (e) => { state.zoom = Number(e.target.value); syncControlLabels(); drawPreview(); });
+    on(el("angle"), "input", (e) => { state.fineAngle = Number(e.target.value); syncControlLabels(); drawPreview(); });
+    on(el("brightness"), "input", (e) => { state.brightness = Number(e.target.value); syncControlLabels(); drawPreview(); });
+    on(el("contrast"), "input", (e) => { state.contrast = Number(e.target.value); syncControlLabels(); drawPreview(); });
+    on(guidesChk, "change", drawPreview);
+    on(qualityInput, "input", syncControlLabels);
+    for (const control of [presetSel, customW, customH, customUnit, sheetSel, gapInput, formatSel, maxKbSel, cutmarks]) {
+      on(control, "input", drawPreview);
+      on(control, "change", drawPreview);
+    }
+
+    on(canvas, "pointerdown", (e) => {
+      if (!image || e.button !== 0 || drag) return;
+      canvas.focus({ preventScroll: true });
+      canvas.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, panX: state.panX, panY: state.panY };
+    });
+    on(canvas, "pointermove", (e) => {
+      if (drag?.id !== e.pointerId || !image) return;
+      const rect = canvas.getBoundingClientRect();
+      const box = cropRectInPreview(currentPreset());
+      const pxPerCanvasX = rect.width / canvas.width;
+      const pxPerCanvasY = rect.height / canvas.height;
+      state.panX = drag.panX + (e.clientX - drag.x) / (box.w * pxPerCanvasX);
+      state.panY = drag.panY + (e.clientY - drag.y) / (box.h * pxPerCanvasY);
+      drawPreview();
+    });
+    const endDrag = (e) => { if (drag?.id === e.pointerId) drag = null; };
+    on(canvas, "pointerup", endDrag);
+    on(canvas, "pointercancel", endDrag);
+    on(canvas, "lostpointercapture", endDrag);
+
+    on(canvas, "keydown", (e) => {
+      if (!image) return;
+      const step = e.shiftKey ? 0.05 : 0.01;
+      const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      state.panX += delta[0];
+      state.panY += delta[1];
+      drawPreview();
+    });
+
+    on(singleBtn, "click", async () => {
+      if (!image) return;
+      const current = version;
+      const preset = currentPreset();
+      const type = formatSel.value;
+      const quality = Number(qualityInput.value) / 100;
+      const maxKb = Number(maxKbSel.value);
+      singleBtn.disabled = true;
+      errorBox.textContent = "";
+      try {
+        const blob = await canvasBlob(makeSingleCanvas(preset), type, type === "image/jpeg" ? quality : undefined);
+        if (current !== version || controller.signal.aborted) return;
+        if (!blob) throw new Error("Export failed.");
+        const ext = type === "image/jpeg" ? "jpg" : "png";
+        const kb = (blob.size / 1024).toFixed(1);
+        sizeNote.textContent = maxKb > 0 && blob.size > maxKb * 1024
+          ? `Exported ${kb} KB (${preset.w} × ${preset.h} px) — exceeds ${maxKb} KB limit. Lower JPEG quality or switch to JPEG.`
+          : `Exported ${kb} KB (${preset.w} × ${preset.h} px at ${PASSPORT_DPI} DPI).`;
+        download(blob, `${sourceName}-${preset.id}-${preset.w}x${preset.h}.${ext}`, type);
+      } catch (err) {
+        if (current === version && !controller.signal.aborted) errorBox.textContent = err.message || "Could not export photo.";
+      } finally {
+        if (current === version && !controller.signal.aborted) singleBtn.disabled = !image;
+      }
+    });
+
+    async function exportSheet(kind) {
+      if (!image) return;
+      const current = version;
+      const preset = currentPreset();
+      errorBox.textContent = "";
+      sheetPngBtn.disabled = sheetJpgBtn.disabled = sheetPdfBtn.disabled = true;
+      try {
+        const { canvas: sCanvas, sheet, sheetKey, layout } = makeSheetCanvas(preset);
+        if (kind === "pdf") {
+          const pngBlob = await canvasBlob(sCanvas, "image/png");
+          if (!pngBlob) throw new Error("Could not render print sheet.");
+          const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+          const { PDFDocument } = await loadScript("vendor/pdf-lib.min.js", "PDFLib");
+          const pdf = await PDFDocument.create();
+          const wPt = sheet.widthIn * 72;
+          const hPt = sheet.heightIn * 72;
+          const page = pdf.addPage([wPt, hPt]);
+          const embedded = await pdf.embedPng(pngBytes);
+          page.drawImage(embedded, { x: 0, y: 0, width: wPt, height: hPt });
+          const pdfBytes = await pdf.save();
+          if (current !== version || controller.signal.aborted) return;
+          download(pdfBytes, `${sourceName}-${preset.id}-${sheetKey}-${layout.count}up.pdf`, "application/pdf");
+        } else {
+          const type = kind === "jpg" ? "image/jpeg" : "image/png";
+          const quality = kind === "jpg" ? Number(qualityInput.value) / 100 : undefined;
+          const blob = await canvasBlob(sCanvas, type, quality);
+          if (current !== version || controller.signal.aborted) return;
+          if (!blob) throw new Error("Could not export print sheet.");
+          download(blob, `${sourceName}-${preset.id}-${sheetKey}-${layout.count}up.${kind}`, type);
+        }
+      } catch (err) {
+        if (current === version && !controller.signal.aborted) errorBox.textContent = err.message || "Could not create print sheet.";
+      } finally {
+        if (current === version && !controller.signal.aborted) updateInfo();
+      }
+    }
+
+    on(sheetPngBtn, "click", () => exportSheet("png"));
+    on(sheetJpgBtn, "click", () => exportSheet("jpg"));
+    on(sheetPdfBtn, "click", () => exportSheet("pdf"));
+
+    clearAll();
+    return () => {
+      controller.abort();
+      image?.close();
+      image = null;
+    };
+  },
+};
+
+export const imageTools = [imgcompress, imgcrop, passport, whiteboard, colorpicker];

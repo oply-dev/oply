@@ -84,6 +84,7 @@ export const TOOLS = [
   // Images
   t("imgcompress", "Image compressor & resizer", "Resize, compress, or convert an image in your browser.", "Images", "px", "images", "jpeg png webp shrink"),
   t("imgcrop", "Crop, rotate & flip image", "Trim a photo, turn it 90° or mirror it on your device.", "Images", "⤢", "images", "square aspect ratio portrait landscape png jpeg webp"),
+  t("passport", "Passport & ID photo maker", "Crop passport, visa, or ID photos locally and build 300 DPI print sheets.", "Images", "id", "images", "passport visa id photo 2x2 35x45 50x70 33x48 4x6 a4 letter print sheet 300 dpi cropper"),
   t("whiteboard", "Simple whiteboard", "Sketch, erase, and save a little space for ideas.", "Images", "~", "images", "draw doodle"),
   t("colorpicker", "Color picker & converter", "Explore color values, contrast, and matching shades.", "Images", "rgb", "images", "hex hsl palette colour"),
 
