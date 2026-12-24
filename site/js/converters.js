@@ -270,7 +270,7 @@ async function deflateEntry(bytes) {
   return { method: 0, data: bytes };
 }
 
-async function buildZip(entries) {
+export async function buildZip(entries) {
   if (entries.length > 0xffff) throw new Error("Too many files for a standard ZIP archive.");
   const enc = new TextEncoder();
   const now = new Date();

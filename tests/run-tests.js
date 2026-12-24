@@ -618,6 +618,53 @@ t('pdftext', async p => {
   await fill(p, 'pdftext-ranges', ''); await p.setInputFiles('#pdftext-file', path.join(FX, 'locked.pdf')); await run();
   eq(await p.locator('#pdftext-error a').getAttribute('href'), '#/tool/pdfunlock', 'Unlock PDF link'); eq(await out(), '', 'no text from a locked PDF');
 });
+t('pdftable', async p => {
+  const { PDFDocument, StandardFonts } = require('../site/vendor/pdf-lib.min.js');
+  const requests = []; const onRequest = r => { if (r.method() !== 'GET' || !/^(blob:|data:)/.test(r.url()) && new URL(r.url()).origin !== new URL(p.url()).origin) requests.push(r.url()); }; p.on('request', onRequest);
+  const HEAD = ['Date', 'Details', 'Code', 'Debit', 'Credit', 'Balance'];
+  const ROWS = Array.from({ length: 34 }, (_, i) => [`${String(i % 28 + 1).padStart(2, '0')}/04/2026`, ['Café supplies, "Blue" shop', 'Rent', '=2+3 note', 'Courier'][i % 4], `00${i + 10}`, i % 2 ? '1,25,000.00' : '', i % 2 ? '' : '(450.50)', `-${i + 1}.25`]);
+  // borderless: right-aligned amounts, a letterhead, a repeated heading on page 2, then a scanned page
+  const pdf = await PDFDocument.create(); const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const X = [40, 110, 270, 390, 470, 550];
+  const row = (page, cells, y) => cells.forEach((s, i) => s && page.drawText(s, { x: i > 2 ? X[i] - font.widthOfTextAtSize(s, 9) : X[i], y, size: 9, font }));
+  for (const part of [ROWS.slice(0, 20), ROWS.slice(20)]) { const page = pdf.addPage([595, 842]); page.drawText('Example Shop, account summary for the month', { x: 40, y: 800, size: 9, font }); [HEAD, ...part].forEach((r, i) => row(page, r, 750 - i * 16)); }
+  const scan = pdf.addPage([595, 842]); scan.drawImage(await pdf.embedPng(fs.readFileSync(path.join(FX, 'ocr.png'))), { x: 0, y: 0, width: 500, height: 200 });
+  const open = async (buffer, name = 'sample.pdf') => { await p.setInputFiles('#pdftable-file', typeof buffer === 'string' ? buffer : { name, mimeType: 'application/pdf', buffer: Buffer.from(buffer) }); await p.waitForSelector('#pdftable-run:not([disabled])'); await p.waitForSelector('#pdftable-status:not([data-state=busy])'); };
+  const grid = () => p.locator('.pt-grid tbody tr').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('input')].map(i => i.value)));
+  const same = (a, b, m) => eq(JSON.stringify(a), JSON.stringify(b), m);
+  await open(await pdf.save());
+  same(await grid(), [HEAD, ...ROWS], 'statement'); has(await txt(p, 'pdftable-summary'), 'Left out 1 repeated heading row'); has(await txt(p, 'pdftable-scanned'), 'No text on page 3');
+  // CSV and TSV
+  const save = async id => { const [d] = await Promise.all([p.waitForEvent('download'), click(p, id)]); return [d.suggestedFilename(), fs.readFileSync(await d.path())]; };
+  const [csvName, csv] = await save('pdftable-csv'); eq(csvName, 'sample.csv'); eq(csv.subarray(0, 3).toString('hex'), 'efbbbf', 'byte order mark');
+  const lines = csv.toString('utf8').slice(1).split('\r\n'); eq(lines[1], '01/04/2026,"Café supplies, ""Blue"" shop",0010,,(450.50),-1.25'); eq(lines[3], "03/04/2026,'=2+3 note,0012,,(450.50),-3.25");
+  await p.context().grantPermissions(['clipboard-read', 'clipboard-write']); await click(p, 'pdftable-copy'); await p.waitForTimeout(100);
+  eq((await p.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/)[2], '02/04/2026\tRent\t0011\t1,25,000.00\t\t-2.25', 'copied row');
+  // Excel: read the sheet back out of the zip
+  const sheet = async () => { const [name, b] = await save('pdftable-xlsx'); let at = 0; const files = {}; while (b.readUInt32LE(at) === 0x04034b50) { const size = b.readUInt32LE(at + 18), n = b.readUInt16LE(at + 26), start = at + 30 + n + b.readUInt16LE(at + 28); const data = b.subarray(start, start + size); files[b.toString('utf8', at + 30, at + 30 + n)] = (b.readUInt16LE(at + 8) ? require('zlib').inflateRawSync(data) : data).toString('utf8'); at = start + size; } return [name, files]; };
+  const [xlsxName, files] = await sheet(); eq(xlsxName, 'sample.xlsx'); const xml = files['xl/worksheets/sheet1.xml'];
+  has(xml, '>0010</t>', 'leading zeros'); has(xml, '<v>125000</v>'); has(xml, '<v>-450.5</v>'); has(xml, '<v>-1.25</v>'); has(xml, '>=2+3 note</t>'); if (xml.includes('<f>')) throw new Error('formula in the sheet');
+  // editing: type, join, undo, split; then the column and tolerance controls
+  const cell = (r, c) => p.locator(`.pt-grid input[data-r="${r}"][data-c="${c}"]`);
+  await cell(1, 1).fill('Edited'); await p.keyboard.press('Enter'); eq(await p.evaluate(() => document.activeElement.dataset.r), '2', 'Enter moves down'); has((await save('pdftable-csv'))[1].toString('utf8'), '01/04/2026,Edited,0010');
+  await cell(1, 0).focus(); await p.click('[data-act=mergeColumn]'); eq((await grid())[1][0], '01/04/2026 Edited', 'joined'); await p.click('[data-act=splitFirst]'); eq((await grid())[1][1], 'Edited', 'split');
+  for (let i = 0; i < 3; i++) await p.click('[data-act=undo]'); same(await grid(), [HEAD, ...ROWS], 'undo');
+  await cell(5, 3).fill('oops'); await cell(6, 0).focus(); has(await txt(p, 'pdftable-summary'), '1 cell to check'); has(await cell(5, 3).getAttribute('aria-label'), 'check this cell'); await p.click('[data-act=undo]');
+  await fill(p, 'pdftable-columns', '4'); await p.keyboard.press('Tab'); eq((await grid())[0].length, 4, 'four columns'); await fill(p, 'pdftable-columns', '6'); await p.keyboard.press('Tab'); same(await grid(), [HEAD, ...ROWS], 'six columns');
+  await fill(p, 'pdftable-tol', '18'); await p.keyboard.press('Tab'); if (JSON.stringify(await grid()) === JSON.stringify([HEAD, ...ROWS])) throw new Error('row tolerance had no effect'); await fill(p, 'pdftable-tol', ''); await p.keyboard.press('Tab'); same(await grid(), [HEAD, ...ROWS], 'automatic tolerance');
+  // bordered, with a wrapped cell and blanks
+  const ruled = await PDFDocument.create(); const f2 = await ruled.embedFont(StandardFonts.Helvetica); const page = ruled.addPage([400, 400]);
+  for (const y of [350, 330, 290, 270]) page.drawLine({ start: { x: 40, y }, end: { x: 340, y } }); for (const x of [40, 140, 240, 340]) page.drawLine({ start: { x, y: 350 }, end: { x, y: 270 } });
+  for (const [s, x, y] of [['Item', 45, 336], ['Note', 145, 336], ['Qty', 245, 336], ['Lamp', 45, 316], ['Blue, with a', 145, 316], ['long cord', 145, 304], ['2', 245, 316], ['Mug', 45, 276], ['7', 245, 276]]) page.drawText(s, { x, y, size: 9, font: f2 });
+  await open(await ruled.save()); same(await grid(), [['Item', 'Note', 'Qty'], ['Lamp', 'Blue, with a long cord', '2'], ['Mug', '', '7']], 'bordered');
+  // nothing to find, locked and broken files say so
+  await open(path.join(FX, 'text.pdf')); has(await txt(p, 'pdftable-error'), 'No table found'); has(await txt(p, 'pdftable-notes'), 'No text on page 3'); eq(await p.locator('#pdftable-xlsx').isDisabled(), true, 'no export');
+  await open(path.join(FX, 'locked.pdf')); has(await txt(p, 'pdftable-error'), 'password-protected'); eq(await p.locator('#pdftable-error a').getAttribute('href'), '#/tool/pdfunlock');
+  await fill(p, 'pdftable-password', 'wrong'); await click(p, 'pdftable-run'); await p.waitForSelector('#pdftable-status[data-state=error]'); has(await txt(p, 'pdftable-error'), 'did not open'); eq(await p.inputValue('#pdftable-password'), '', 'password cleared');
+  await open(Buffer.from('not a pdf'), 'broken.pdf'); has(await txt(p, 'pdftable-error'), 'Could not read this PDF');
+  for (const width of [320, 390, 1440]) { await p.setViewportSize({ width, height: 800 }); if (await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) > 1) throw new Error('page overflows at ' + width); }
+  p.off('request', onRequest); eq(requests.length, 0, 'uploads or external requests');
+});
 t('pdfcompress', async p => {
   const { PDFDocument, PDFArray, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
   const requests = []; const origin = new URL(p.url()).origin;
@@ -1101,7 +1148,7 @@ t('breathe', async p => {
     let bodyText = await p.locator('body').innerText(); for (const a of ['hello@oply.dev','sam@oply.dev']) bodyText = bodyText.split(a).join(''); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an unexpected email in visible text':'ok'}); await ctx.close(); }
   // the catalogue (js/tools.js) must match the tool modules
   { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(400);
-    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools', more2:'more2Tools' }; const out = []; const seen = new Set();
+    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', pdftable:'pdfTableTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools', more2:'more2Tools' }; const out = []; const seen = new Set();
       for (const [file, key] of Object.entries(names)) { const list = (await import('./js/' + file + '.js'))[key]; for (const tool of list) { seen.add(tool.id); const row = TOOLS.find(t => t.id === tool.id); if (!row) out.push('missing from tools.js: ' + tool.id); else { if (row.module !== file) out.push(tool.id + ': module should be ' + file); for (const k of ['name','desc','category']) if (row[k] !== tool[k]) out.push(tool.id + ': ' + k + ' differs'); if (typeof tool.render !== 'function') out.push(tool.id + ': no render()'); } } }
       for (const row of TOOLS) if (!seen.has(row.id)) out.push('in tools.js but in no module: ' + row.id); return out; });
     results.push({id:'catalogue-sync', ok: diff.length===0, detail: diff.length ? diff.slice(0,4).join(' | ') : 'tools.js matches the modules'}); await ctx.close(); }
@@ -1208,6 +1255,10 @@ t('breathe', async p => {
       await p.goto(base); await p.waitForTimeout(500); await go(p, '#/tool/json'); await p.waitForTimeout(300); check(sent.length === 0, 'beacon sent from ' + base); await ctx.close();
     } catch (e) { ok = false; detail.push('browser: ' + e.message.split('\n')[0].slice(0, 200)); }
     results.push({id:'visit-beacon', ok, detail: ok ? 'worker allowlist enforced; page sends only allowlisted names on oply.dev, none when opted out or off-host; no cookies or IDs' : detail.slice(0, 3).join(' | ')}); }
+  // PDF table to CSV / Excel: the row, column and number rules (node:test suite in tests/pdftable.test.mjs)
+  { const r = require('child_process').spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(__dirname, 'pdftable.test.mjs')], { encoding: 'utf8', timeout: 60000 });
+    const count = k => Number((r.stdout || '').match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] || 0); const bad = [...(r.stdout || '').matchAll(/^\s*not ok \d+ - (.+)/gm)].map(m => m[1]);
+    results.push({ id: 'pdftable-core', ok: r.status === 0 && count('pass') > 0, detail: `${count('pass')}/${count('tests')} cases` + (bad.length ? ': failed ' + bad.join(', ') : '') }); }
   // oply-bridge: origin, host, pairing and CLI handling; MCP tool list (node:test suites in bridge/test)
   { const { spawnSync } = require('child_process'); const dir = path.join(__dirname, '..', 'bridge', 'test');
     const files = fs.readdirSync(dir).filter(f => f.endsWith('.test.mjs')).map(f => path.join(dir, f));

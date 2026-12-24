@@ -233,7 +233,7 @@ const pdfmerge = {
     };
   },
 };
-function parseRanges(text, count) {
+export function parseRanges(text, count) {
   if (!text.trim()) return Array.from({ length: count }, (_, i) => i);
   let out = [],
     seen = new Set();
@@ -410,7 +410,7 @@ const pdforganize = {
   },
 };
 
-const pdfjs = () =>
+export const pdfjs = () =>
   import("../vendor/pdfjs/pdf.min.js").then((m) => {
     m.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.js", import.meta.url).href;
     return m;
