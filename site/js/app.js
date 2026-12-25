@@ -48,6 +48,7 @@ const bundledLibraries = {
   pdfwatermark: "pdf-lib (MIT)",
   pdftable: "PDF.js (Apache-2.0)",
   img2pdf: "pdf-lib (MIT)",
+  invoice: "pdf-lib (MIT)",
   passport: "pdf-lib (MIT)",
   qr: "qrcode-generator (MIT)",
 };

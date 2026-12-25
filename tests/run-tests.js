@@ -771,6 +771,144 @@ t('pdforganize', async p => {
   eq(requests.length, 0, 'external requests'); p.off('request', onRequest);
 });
 t('img2pdf', async p => { await p.setInputFiles('#img2pdf-files', [path.join(FX,'photo.jpg'),path.join(FX,'photo.png')]); await click(p,'img2pdf-run'); await p.waitForSelector('#img2pdf-download'); const [d]=await Promise.all([p.waitForEvent('download',{timeout:8000}), click(p,'img2pdf-download')]); await d.saveAs('/tmp/i2p.pdf'); has(fs.readFileSync('/tmp/i2p.pdf','latin1').slice(0,5),'%PDF'); });
+t('invoice', async p => {
+  const { PDFDocument, PDFArray, decodePDFRawStream } = require('../site/vendor/pdf-lib.min.js');
+  // the text of each page as drawn, with its position, and the sizes of its images
+  const readPdf = async bytes => {
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+    return { pdf, pages: pdf.getPages().map(page => {
+      const contents = page.node.Contents(), streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+      const ops = streams.map(s => Buffer.from(decodePDFRawStream(pdf.context.lookup(s)).decode()).toString('latin1')).join('\n');
+      return {
+        size: [page.getWidth(), page.getHeight()].map(Math.round).join('x'),
+        text: [...ops.matchAll(/1 0 0 1 (\S+) (\S+) Tm\s+<([0-9A-F]*)> Tj/g)].map(m => ({ x: Number(m[1]), y: Number(m[2]), s: Buffer.from(m[3], 'hex').toString('latin1') })),
+        images: [...ops.matchAll(/(\S+) 0 0 (\S+) 0 0 cm\s+1 0 0 1 0 0 cm\s+\/Image/g)].map(m => [Number(m[1]), Number(m[2])]),
+      };
+    }) };
+  };
+  const strings = out => out.pages.flatMap(page => page.text.map(t => t.s));
+  const totals = () => p.locator('.inv-totals tr').evaluateAll(rows => rows.map(r => [...r.children].map(c => c.textContent)));
+  const generate = async () => {
+    const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'invoice-run')]);
+    const bytes = fs.readFileSync(await d.path());
+    eq(bytes.toString('ascii', 0, 5), '%PDF-', 'PDF signature');
+    const out = await readPdf(bytes), text = strings(out);
+    // every total on screen is in the PDF, next to its label, to the last digit
+    for (const [label, value] of await totals()) if (!text.some((s, i) => s === label && text[i + 1] === value)) throw new Error(`PDF lacks ${label} ${value}`);
+    return { ...out, text, name: d.suggestedFilename() };
+  };
+  const base = { 'from-name': 'Harbour & Pine Studio', 'to-name': 'Meridian Textiles', number: 'INV/2026 014', issued: '2026-12-24', due: '2027-01-23' };
+  const item = (desc, qty, price, tax = '') => ({ desc, qty, price, tax });
+  const load = async (fields, items, logo = '') => {
+    await p.setInputFiles('#invoice-load', { name: 'draft.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ type: 'oply-invoice', version: 1, fields: { ...base, ...fields }, items, logo })) });
+    await p.waitForFunction(() => /^Draft loaded/.test(document.querySelector('#invoice-status').textContent) && !document.querySelector('#invoice-load').value);
+  };
+  const check = async (expected, message) => eq(JSON.stringify(await totals()), JSON.stringify(expected), message);
+  await p.waitForSelector('#invoice-run:enabled');
+  const requests = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+
+  // an empty form: nothing is made, the first problem gets focus and its own message
+  await click(p, 'invoice-run');
+  eq(await p.evaluate(() => document.activeElement.id), 'invoice-from-name', 'focus on the first problem');
+  has(await txt(p, 'invoice-status'), 'Fix 3 fields'); has(await txt(p, 'invoice-item-0-desc-error'), 'at least one item');
+
+  // typed in by hand, with keyboard reordering
+  await fill(p, 'invoice-from-name', 'Harbour & Pine Studio'); await fill(p, 'invoice-to-name', 'Meridian Textiles');
+  await fill(p, 'invoice-item-0-desc', 'Second'); await fill(p, 'invoice-item-0-qty', '3'); await fill(p, 'invoice-item-0-price', '0.335');
+  await click(p, 'invoice-add'); eq(await p.evaluate(() => document.activeElement.id), 'invoice-item-1-desc', 'focus in the new item');
+  await p.keyboard.type('First'); await fill(p, 'invoice-item-1-price', '1,000');
+  await p.focus('[aria-label="Move item 2 up"]'); await p.keyboard.press('Enter');
+  eq(await val(p, 'invoice-item-0-desc'), 'First', 'moved up'); eq(await p.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Move item 1 down', 'focus follows the item');
+  await check([['Subtotal', '$1,001.01'], ['Total', '$1,001.01']], 'half a cent rounds up');
+  await click(p, 'invoice-add'); await p.click('[aria-label="Remove item 3"]'); eq(await p.locator('#invoice-items li').count(), 2, 'item removed');
+
+  // percent discount shared over two tax rates, lakh grouping, INR instead of ₹, GSTIN
+  const indian = { currency: 'INR', discount: '5', tax: '18', 'tax-name': 'GST', shipping: '250', paid: '50000', 'from-taxid': '29ABCDE1234F1Z5', payment: 'Advance ₹5,000 received' };
+  const goods = [item('Identity', '1', '85000'), item('Photography', '2.5', '12,499.99'), item('Swatch books', '40', '333.335', '12')];
+  const rows = [['Subtotal', 'INR 1,29,583.38'], ['Discount 5%', '-INR 6,479.17'], ['GST 18% on 1,10,437.48', 'INR 19,878.75'], ['GST 12% on 12,666.73', 'INR 1,520.01'], ['Shipping', 'INR 250.00'], ['Total', 'INR 1,44,752.97'], ['Amount paid', '-INR 50,000.00'], ['Balance due', 'INR 94,752.97']];
+  for (const [layout, paper, size] of [['minimal', 'a4', '595x842'], ['classic', 'letter', '612x792'], ['modern', 'a4', '595x842']]) {
+    await load({ ...indian, layout, paper }, goods); await check(rows, layout);
+    has(await txt(p, 'invoice-currency-note'), 'no ₹ sign');
+    const out = await generate();
+    eq(out.pages.length, 1, 'one page'); eq(out.pages[0].size, size, 'page size'); eq(out.name, 'invoice-INV-2026-014.pdf', 'file name');
+    for (const s of ['GSTIN: 29ABCDE1234F1Z5', '31,249.98', 'Advance INR 5,000 received', '24 Dec 2026']) if (!out.text.includes(s)) throw new Error(`${layout} PDF lacks ${s}`);
+    if (/oply|pdf-lib|created with/i.test(out.text.join(' ') + out.pdf.getProducer() + out.pdf.getCreator())) throw new Error('watermark or tool name in the PDF');
+  }
+  // currencies with no and with three decimals, fixed amounts, rounding, and a discount that does not divide evenly
+  await load({ currency: 'JPY', 'discount-type': 'fixed', discount: '100', tax: '10' }, [item('A', '3', '333.5')]);
+  await check([['Subtotal', '¥1,001'], ['Discount', '-¥100'], ['Tax 10% on 901', '¥90'], ['Total', '¥991']], 'JPY'); await generate();
+  await load({ currency: 'custom', code: 'kwd', 'tax-type': 'fixed', tax: '0.125' }, [item('A', '1', '1234.5675')]);
+  await check([['Subtotal', 'KWD 1,234.568'], ['Tax', 'KWD 0.125'], ['Total', 'KWD 1,234.693']], 'KWD');
+  await load({ currency: 'custom', code: 'CHF', symbol: 'Fr.' }, [item('A', '0.1', '0.2'), item('B', '1', '1.005')]); await check([['Subtotal', 'Fr.1.03'], ['Total', 'Fr.1.03']], 'symbol');
+  await load({ currency: 'EUR', 'discount-type': 'fixed', discount: '1' }, [item('A', '1', '1', '5'), item('B', '1', '1', '10'), item('C', '1', '1', '0')]);
+  await check([['Subtotal', '€3.00'], ['Discount', '-€1.00'], ['Tax 5% on 0.66', '€0.03'], ['Tax 10% on 0.67', '€0.07'], ['Tax 0% on 0.67', '€0.00'], ['Total', '€2.10']], 'discount shares');
+  // wrong input: a message on the field and no totals
+  for (const [id, value, message] of [['item-0-price', '12,5', 'Use a dot'], ['item-0-qty', '-1', '0 or more'], ['discount', '4', 'more than the subtotal'], ['shipping', '1.005', 'at most 2 decimal'], ['paid', '99', 'more than the total'], ['due', '2026-12-23', 'before the issue date']]) {
+    const before = await val(p, 'invoice-' + id); await fill(p, 'invoice-' + id, value);
+    has(await txt(p, `invoice-${id}-error`), message, id); eq(await p.getAttribute('#invoice-' + id, 'aria-invalid'), 'true', id); eq((await totals()).at(-1)[1], '–', id + ' total');
+    await fill(p, 'invoice-' + id, before); eq(await txt(p, `invoice-${id}-error`), '', id + ' cleared');
+  }
+
+  // 60 items over several pages, one of them longer than a page: nothing lost, nothing outside the margins
+  const many = Array.from({ length: 60 }, (_, i) => item(i === 30 ? Array.from({ length: 70 }, (_, n) => 'part ' + n).join('\n') : `Item ${i} ` + 'with a description that has to wrap '.repeat(i % 5 ? 0 : 5), '1', '10'));
+  for (const layout of ['minimal', 'classic', 'modern']) {
+    await load({ layout, 'to-name': 'Verylongclientname'.repeat(6), 'to-address': 'Unit 1, A long street name that wraps, '.repeat(8), notes: 'Closing note. '.repeat(250) }, many);
+    const out = await generate(); if (out.pages.length < 4) throw new Error('pages ' + out.pages.length);
+    const all = out.text.join('\n') + '\n';
+    for (let i = 0; i < 60; i++) if (i !== 30) has(all, `Item ${i}${i % 5 ? '\n' : ' with'}`, 'item');
+    for (let n = 0; n < 70; n++) has(all, `part ${n}\n`, 'long item');
+    eq((all.match(/Closing/g) || []).length, 250, 'notes'); has(all, `Page 1 of ${out.pages.length}`);
+    eq(out.text.filter(s => s === 'Description').length > 2, true, 'table heading repeated');
+    for (const page of out.pages) for (const t of page.text) if (t.x < 47 || t.y < 25 || t.y > 820) throw new Error(`outside the margins: ${JSON.stringify(t)}`);
+    has(await txt(p, 'invoice-status'), `${out.pages.length} pages`);
+  }
+
+  // smart quotes are text; scripts the PDF fonts lack are drawn as pictures, and the page says so
+  eq(await p.locator('#invoice-pictures').isVisible(), false, 'no picture note for plain text');
+  await load({ 'to-name': 'राहत हस्तशिल्प', notes: 'Łódź 東京 😀\n“Quoted” — it’s fine\u200b' }, [item('Работа', '1', '5')]);
+  eq(await p.locator('#invoice-pictures').isVisible(), true, 'picture note');
+  const unicode = await generate(); has(await txt(p, 'invoice-status'), '3 lines as pictures'); eq(unicode.pages[0].images.length, 3, 'pictures');
+  if (!unicode.text.some(s => Buffer.from(s, 'latin1').toString('hex') === '9351756f74656494209720697492732066696e65')) throw new Error('smart quotes lost');
+
+  // logo: metadata gone, proportions kept
+  await p.setInputFiles('#invoice-logo', path.join(FX, 'photo.jpg')); await p.waitForSelector('.inv-paper img');
+  const [w, h] = await p.locator('.inv-paper img').evaluate(img => [img.naturalWidth, img.naturalHeight]);
+  await fill(p, 'invoice-to-name', 'Client'); await fill(p, 'invoice-notes', ''); await fill(p, 'invoice-item-0-desc', 'Work');
+  const [size] = (await generate()).pages[0].images; if (Math.abs(size[0] / size[1] - w / h) > 0.01) throw new Error('logo distorted ' + size);
+
+  // a draft comes back exactly as it was saved, logo included
+  await load({ ...indian, 'from-address': '1 Road\nCity', 'from-email': 'a@b.example', 'from-phone': '+91 1', 'to-address': 'Line 1\nLine 2', 'to-email': 'c@d.example', 'to-taxid': 'X1', po: 'PO-7', code: 'CHF', symbol: 'Fr.', 'tax-type': 'fixed', 'discount-type': 'fixed', notes: '<b>“ñ”</b> राहत\nend', layout: 'modern', paper: 'letter', accent: '#aa3366' }, goods);
+  await p.setInputFiles('#invoice-logo', path.join(FX, 'photo.jpg')); await p.waitForSelector('.inv-paper img');
+  const draft = async () => { const [d] = await Promise.all([p.waitForEvent('download'), click(p, 'invoice-draft')]); eq(d.suggestedFilename(), 'invoice-INV-2026-014.json'); return JSON.parse(fs.readFileSync(await d.path(), 'utf8')); };
+  const saved = await draft();
+  const logo = Buffer.from(saved.logo.split(',')[1], 'base64'); eq(logo.readUInt32BE(0), 0x89504e47, 'logo is a PNG'); if (/TestMake|TestModel|eXIf/.test(logo.toString('latin1'))) throw new Error('logo metadata kept');
+  eq(Object.values(saved.fields).filter(v => !v).length, 0, 'every field filled');
+  await p.click('[data-action="reset"]'); await p.waitForSelector('#invoice-run:enabled'); eq(await val(p, 'invoice-from-name'), '', 'reset');
+  await load(saved.fields, saved.items, saved.logo); eq(JSON.stringify(await draft()), JSON.stringify(saved), 'draft round trip');
+  await p.setInputFiles('#invoice-load', { name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"items":[]}') });
+  await p.waitForFunction(() => /not an Oply invoice draft/.test(document.querySelector('#invoice-load-error').textContent)); eq(await val(p, 'invoice-po'), 'PO-7', 'form kept');
+
+  // typed HTML stays text
+  const html = '<img src=x onerror=alert(1)>';
+  await load({ 'from-name': html, 'from-address': html, 'to-name': html, number: html, po: html, 'tax-name': '<b>x</b>', tax: '5', payment: html, notes: html }, [item(html, '1', '1'), item('</textarea>' + html, '1', '1')]);
+  eq(await p.locator('.tool-panel img, .inv-paper b').count(), 0, 'html escaped'); has(await p.locator('.inv-paper').innerText(), html);
+
+  // sender details are saved only on request, and can be forgotten
+  const stored = () => p.evaluate(() => localStorage.getItem('oply-invoice-sender'));
+  eq(await p.isChecked('#invoice-remember'), false, 'off by default'); eq(await stored(), null, 'nothing stored');
+  await fill(p, 'invoice-from-name', 'Kept Name'); await p.check('#invoice-remember'); await fill(p, 'invoice-from-taxid', 'VAT 1');
+  eq(Object.keys(JSON.parse(await stored())).join(), 'from-name,from-address,from-email,from-phone,from-taxid', 'only sender fields');
+  eq(requests.length, 0, 'requests while making invoices');
+  await p.reload(); await p.waitForSelector('#invoice-run:enabled');
+  eq(await val(p, 'invoice-from-name'), 'Kept Name'); eq(await val(p, 'invoice-from-taxid'), 'VAT 1'); eq(await val(p, 'invoice-to-name'), '', 'client not stored');
+  await click(p, 'invoice-forget'); eq(await stored(), null, 'forgotten'); eq(await p.isChecked('#invoice-remember'), false);
+
+  for (const width of [390, 320]) {
+    await p.setViewportSize({ width, height: 700 }); await load({ ...indian, layout: 'modern' }, goods);
+    const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth); if (overflow > 0) throw new Error(`overflow at ${width}: ${overflow}`);
+  }
+});
 t('ocr', async p => { await p.setInputFiles('#ocr-file', path.join(FX,'ocr.png')); await click(p,'ocr-run'); await p.waitForFunction(()=>/hello/i.test((document.getElementById('ocr-output').value||document.getElementById('ocr-output').textContent)),null,{timeout:90000}); has((await txt(p,'ocr-output')).toUpperCase(),'POCKET'); });
 t('json', async p => { await fill(p,'json-input','{"b":1,"a":[1,2]}'); await click(p,'json-format'); await p.waitForTimeout(150); has((await txt(p,'json-output')),'"a": ['); await click(p,'json-minify'); eq((await txt(p,'json-output')).trim(),'{"b":1,"a":[1,2]}'); await fill(p,'json-input','{bad'); await click(p,'json-format'); await p.waitForTimeout(150); if(!(await txt(p,'json-error')).trim()) throw new Error('no error shown'); });
 t('base64', async p => { await fill(p,'b64-input','héllo ✓'); await click(p,'b64-encode'); const e=(await txt(p,'b64-output')).trim(); eq(e,'aMOpbGxvIOKckw=='); await fill(p,'b64-input',e); await click(p,'b64-decode'); eq((await txt(p,'b64-output')).trim(),'héllo ✓'); });

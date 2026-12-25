@@ -1,4 +1,4 @@
-import { $, esc, fmt, loadScript, download, copyButton, io, pane } from "./common.js";
+import { $, esc, fmt, loadScript, download, copyButton, io, pane, save, get } from "./common.js";
 const lib = () => loadScript("vendor/pdf-lib.min.js", "PDFLib");
 const COMPRESS_PRESETS = { light: [0.85, 2400], balanced: [0.7, 1600], strong: [0.5, 1200] };
 // Re-encodes plain RGB/Gray JPEG images; text, vectors and other images are left as they are.
@@ -733,4 +733,694 @@ const ocr = {
     };
   },
 };
-export const pdfTools = [pdfmerge, pdfsplit, pdforganize, pdfcompress, pdftext, pdfwatermark, pdfunlock, pdfmeta, img2pdf, ocr];
+// ── Invoice generator ───────────────────────────────────────────────────────
+// Amounts are whole minor units (cents, paise, yen) held as BigInt, so nothing
+// is lost to floating point. A line amount is rounded once, a discount once and
+// each tax rate once. The preview and the PDF both draw the same prepared
+// strings, so they can never show different figures.
+const INVOICE_CURRENCIES = { USD: "$", EUR: "€", GBP: "£", INR: "₹", CAD: "CA$", AUD: "A$", JPY: "¥" };
+const INVOICE_LAYOUTS = { minimal: "Minimal", classic: "Classic", modern: "Modern" };
+const INVOICE_PAPER = { a4: [595.28, 841.89], letter: [612, 792] };
+const INVOICE_KEY = "oply-invoice-sender";
+const INVOICE_SENDER = ["from-name", "from-address", "from-email", "from-phone", "from-taxid"];
+// Every form field with its default value and longest accepted length.
+const INVOICE_FIELDS = {
+  "from-name": ["", 120], "from-address": ["", 600], "from-email": ["", 120], "from-phone": ["", 120], "from-taxid": ["", 60],
+  "to-name": ["", 120], "to-address": ["", 600], "to-email": ["", 120], "to-taxid": ["", 60],
+  number: ["INV-001", 40], issued: ["", 10], due: ["", 10], po: ["", 60],
+  currency: ["USD", 6], code: ["", 3], symbol: ["", 4],
+  "discount-type": ["percent", 7], discount: ["", 20], "tax-name": ["Tax", 20], "tax-type": ["percent", 7], tax: ["", 20], shipping: ["", 20], paid: ["", 20],
+  payment: ["", 2000], notes: ["", 4000],
+  layout: ["minimal", 10], paper: ["a4", 6], accent: ["#1f4e8c", 7],
+};
+const INVOICE_ITEM = { desc: ["", 2000], qty: ["1", 20], price: ["", 20], tax: ["", 10] };
+const INVOICE_MAX_ITEMS = 500;
+// What the built-in PDF fonts can draw. Any other text is placed as a picture.
+const WIN_ANSI = /^[\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]*$/;
+
+// "1,234.50" or "1,23,456.5" → { units: 123450n, scale: 2 }. Throws a sentence to show.
+function invoiceNumber(text, digits, decimals) {
+  const plain = /^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text;
+  if (/^\d*,\d+$/.test(plain)) throw Error("Use a dot for decimals, like 12.50.");
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(plain)) throw Error("Enter a number of 0 or more, like 12.50.");
+  const [whole, rest = ""] = plain.split("."), part = rest.replace(/0+$/, "");
+  if (whole.replace(/^0+/, "").length > digits) throw Error("This number is too large.");
+  if (part.length > decimals) throw Error(decimals ? `Use at most ${decimals} decimal places.` : "This currency has no decimal places.");
+  return { units: BigInt(whole + part), scale: part.length };
+}
+const tenTo = (n) => 10n ** BigInt(n);
+// Rounds half up. Every value on an invoice is zero or more.
+const divideRound = (a, b) => (2n * a + b) / (2n * b);
+const percentOf = (amount, rate) => divideRound(amount * rate.units, 100n * tenTo(rate.scale));
+function invoiceDecimal({ units, scale }, currency, least = 0) {
+  const places = Math.max(scale, least);
+  const text = String(units * tenTo(places - scale)).padStart(places + 1, "0");
+  const whole = text.slice(0, text.length - places);
+  // India groups the last three digits, then pairs: 12,34,567.
+  const grouped = whole.replace(currency.code === "INR" ? /\B(?=(\d\d)*\d{3}$)/g : /\B(?=(\d{3})+$)/g, ",");
+  return places ? `${grouped}.${text.slice(-places)}` : grouped;
+}
+function invoiceCurrency(field) {
+  const code = (field.currency === "custom" ? field.code : field.currency).trim().toUpperCase();
+  const symbol = field.currency === "custom" ? field.symbol.trim() : INVOICE_CURRENCIES[code];
+  if (!/^[A-Z]{3}$/.test(code)) return { code, places: 2, prefix: "" };
+  return {
+    code,
+    places: new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits,
+    // ₹ and other signs missing from the PDF fonts become the code, here and in the PDF.
+    prefix: symbol && WIN_ANSI.test(symbol) ? symbol : `${code} `,
+  };
+}
+// One form for the preview and the PDF: composed letters, plain spaces and
+// hyphens, no invisible characters, and ₹ written as INR.
+const invoiceText = (text) =>
+  text.normalize("NFC").replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\t\u2000-\u200a\u202f\u205f\u3000]/g, " ")
+    .replace(/[\u2010-\u2012\u2212]/g, "-").replace(/₹\s*/g, "INR ").replace(/[\0-\x09\x0b-\x1f\x7f-\x9f\xad\u200b\u2060\ufeff]/g, "").trim();
+const invoiceTaxId = (id) =>
+  id && `${/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[\dA-Z]$/i.test(id) ? "GSTIN" : "Tax ID"}: ${id}`;
+const invoiceDate = (iso) =>
+  iso && new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+// Turns the form into everything that gets drawn. problems lists what is wrong;
+// missing marks the ones that only matter once the PDF is asked for.
+function prepareInvoice(field, items) {
+  const problems = [], problem = (id, text, missing = false) => problems.push({ id, text, missing });
+  const text = (name) => invoiceText(field[name]);
+  const currency = invoiceCurrency(field), { places } = currency;
+  const amount = (minor) => invoiceDecimal({ units: minor, scale: places }, currency, places);
+  const money = (minor) => currency.prefix + amount(minor);
+  const number = (id, value, digits, decimals) => {
+    if (!value.trim()) return null;
+    try { return invoiceNumber(value.trim(), digits, decimals); } catch (e) { problem(id, e.message); return null; }
+  };
+  const minor = (name) => {
+    const n = number(name, field[name], 12, places);
+    return n ? n.units * tenTo(places - n.scale) : 0n;
+  };
+  if (!text("from-name")) problem("from-name", "Enter your name or business name.", true);
+  if (!text("to-name")) problem("to-name", "Enter your client’s name.", true);
+  if (!text("number")) problem("number", "Enter an invoice number.", true);
+  if (!field.issued) problem("issued", "Choose an issue date.", true);
+  if (field.issued && field.due && field.due < field.issued) problem("due", "The due date is before the issue date.");
+  if (!/^[A-Z]{3}$/.test(currency.code)) problem("code", "Enter a three-letter currency code, like CHF.", !field.code.trim());
+
+  const invoiceRate = field["tax-type"] === "percent" ? number("tax", field.tax, 3, 3) : null;
+  const lines = [], groups = new Map();
+  let subtotal = 0n;
+  items.forEach((item, i) => {
+    const desc = invoiceText(item.desc), id = (key) => `item-${i}-${key}`;
+    const qty = number(id("qty"), item.qty, 7, 4), price = number(id("price"), item.price, 9, 4);
+    const own = number(id("tax"), item.tax, 3, 3);
+    if (!desc && !item.price.trim()) return; // a row that was never filled in
+    if (!desc) problem(id("desc"), "Describe this item.", true);
+    if (!item.qty.trim()) problem(id("qty"), "Enter a quantity.", true);
+    if (!item.price.trim()) problem(id("price"), "Enter a price. 0 is fine.", true);
+    const total = qty && price ? divideRound(qty.units * price.units * tenTo(places), tenTo(qty.scale + price.scale)) : null;
+    const rate = own || invoiceRate;
+    if (total !== null) {
+      subtotal += total;
+      const key = rate ? invoiceDecimal(rate, currency) : "";
+      const group = groups.get(key) || { key, rate, base: 0n };
+      group.base += total;
+      groups.set(key, group);
+    }
+    lines.push({
+      index: i, desc, own: !!own,
+      qty: qty ? invoiceDecimal(qty, currency) : "–",
+      price: price ? invoiceDecimal(price, currency, places) : "–",
+      tax: rate ? `${invoiceDecimal(rate, currency)}%` : "–",
+      amount: total === null ? "–" : amount(total),
+    });
+  });
+  if (!lines.length) problem("item-0-desc", "Add at least one item.", true);
+
+  const discountRate = field["discount-type"] === "percent" ? number("discount", field.discount, 3, 3) : null;
+  const discount = discountRate ? percentOf(subtotal, discountRate) : field["discount-type"] === "fixed" ? minor("discount") : 0n;
+  if (discount > subtotal && lines.length) problem("discount", "The discount is more than the subtotal.");
+  // Share the discount between the tax rates in proportion. The units left over
+  // by rounding down go to the largest remainders, so the shares add up exactly.
+  const taxed = [...groups.values()];
+  if (discount && discount <= subtotal) {
+    let left = discount;
+    for (const g of taxed) { g.cut = (discount * g.base) / subtotal; g.over = (discount * g.base) % subtotal; left -= g.cut; }
+    for (const g of [...taxed].sort((a, b) => (b.over > a.over ? 1 : b.over < a.over ? -1 : 0))) if (left > 0n) { g.cut++; left--; }
+    for (const g of taxed) g.base -= g.cut;
+  }
+  const taxName = text("tax-name") || "Tax";
+  const rows = [], row = (label, value, kind = "") => rows.push({ label, value, kind });
+  let total = subtotal - discount;
+  row("Subtotal", money(subtotal));
+  if (discount) row(discountRate ? `Discount ${invoiceDecimal(discountRate, currency)}%` : "Discount", `-${money(discount)}`);
+  for (const { key, rate, base } of taxed) {
+    if (!rate) continue;
+    const tax = percentOf(base, rate);
+    total += tax;
+    row(`${taxName} ${key}% on ${amount(base)}`, money(tax));
+  }
+  const fixedTax = field["tax-type"] === "fixed" ? minor("tax") : 0n;
+  if (fixedTax) row(taxName, money(fixedTax));
+  const shipping = minor("shipping"), paid = minor("paid");
+  if (shipping) row("Shipping", money(shipping));
+  total += fixedTax + shipping;
+  row("Total", money(total), paid ? "total" : "due");
+  if (paid) {
+    if (paid > total && lines.length) problem("paid", "The amount paid is more than the total.");
+    row("Amount paid", `-${money(paid)}`);
+    row("Balance due", money(total - paid), "due");
+  }
+  // A wrong number would make every figure below it wrong, so show none.
+  if (problems.some((p) => !p.missing)) for (const r of rows) r.value = "–";
+
+  const party = (who) => ({
+    name: text(`${who}-name`),
+    lines: [...text(`${who}-address`).split("\n"), text(`${who}-email`), who === "from" ? text("from-phone") : "", invoiceTaxId(text(`${who}-taxid`))]
+      .map((line) => line.trim()).filter(Boolean),
+  });
+  return {
+    problems, rows, lines,
+    layout: field.layout, paper: field.paper, accent: field.accent,
+    from: party("from"), to: party("to"), number: text("number"),
+    meta: [["Issued", invoiceDate(field.issued)], ["Due", invoiceDate(field.due)], ["PO number", text("po")], ["Currency", currency.code]].filter(([, value]) => value),
+    perLineTax: lines.some((line) => line.own),
+    payment: text("payment"), notes: text("notes"),
+  };
+}
+
+// Accent colour as it is, darkened until it reads on white (4.5:1), and the text colour that reads on it.
+function invoiceColors(accent) {
+  const luminance = (rgb) => rgb.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const fill = accent.slice(1).match(/../g).map((hex) => parseInt(hex, 16) / 255);
+  let ink = fill;
+  while (1.05 / (luminance(ink) + 0.05) < 4.5) ink = ink.map((v) => v * 0.95);
+  return { fill, ink, onFill: 1.05 / (luminance(fill) + 0.05) >= 4.5 ? [1, 1, 1] : [0.07, 0.09, 0.16] };
+}
+const cssColor = (rgb) => `rgb(${rgb.map((v) => Math.round(v * 255)).join(" ")})`;
+
+function invoicePreview(doc, logo) {
+  const { fill, ink, onFill } = invoiceColors(doc.accent);
+  const line = (text) => `<div>${esc(text)}</div>`;
+  const name = (party, blank) => `<div class="inv-name"${party.name ? "" : " data-blank"}>${esc(party.name || blank)}</div>`;
+  const block = (title, text) => (text ? `<section><h4>${title}</h4><p>${esc(text)}</p></section>` : "");
+  const mark = logo ? `<img src="${esc(logo)}" alt="Logo">` : "";
+  const from = `${name(doc.from, "Your name")}${doc.from.lines.map(line).join("")}`;
+  const to = `<h4>Bill to</h4>${name(doc.to, "Client name")}${doc.to.lines.map(line).join("")}`;
+  const title = `<div class="inv-title"><h3>Invoice</h3><div>${esc(doc.number)}</div></div>`;
+  const meta = `<dl>${doc.meta.map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>`;
+  return `<article class="inv-paper" data-layout="${esc(doc.layout)}" style="--inv-fill:${cssColor(fill)};--inv-ink:${cssColor(ink)};--inv-on:${cssColor(onFill)}">
+    ${doc.layout === "modern"
+      ? `${title}${mark}<div class="inv-cols"><div><h4>From</h4>${from}</div><div>${to}</div></div>${meta}`
+      : `<header><div class="inv-from">${mark}${from}</div>${title}</header><div class="inv-cols"><div>${to}</div>${meta}</div>`}
+    <table><thead><tr><th scope="col">Description</th><th scope="col">Qty</th><th scope="col">Price</th>${doc.perLineTax ? '<th scope="col">Tax</th>' : ""}<th scope="col">Amount</th></tr></thead>
+      <tbody>${doc.lines.map((l) => `<tr><td${l.desc ? "" : " data-blank"}>${esc(l.desc || "Description")}</td><td>${l.qty}</td><td>${l.price}</td>${doc.perLineTax ? `<td>${l.tax}</td>` : ""}<td>${l.amount}</td></tr>`).join("") || `<tr><td colspan="${doc.perLineTax ? 5 : 4}" data-blank>Items appear here.</td></tr>`}</tbody></table>
+    <table class="inv-totals"><tbody>${doc.rows.map((r) => `<tr data-kind="${r.kind}"><th scope="row">${esc(r.label)}</th><td>${esc(r.value)}</td></tr>`).join("")}</tbody></table>
+    ${block("Payment", doc.payment)}${block("Notes", doc.notes)}
+  </article>`;
+}
+
+// Draws the prepared invoice. y is measured from the top of the page.
+async function invoicePdf(doc, logo) {
+  const { PDFDocument, StandardFonts, rgb } = await lib();
+  const pdf = await PDFDocument.create({ updateMetadata: false });
+  pdf.setTitle(`Invoice ${doc.number}`, { showInWindowTitleBar: true });
+  pdf.setLanguage("en");
+  const classic = doc.layout === "classic", modern = doc.layout === "modern";
+  const regular = await pdf.embedFont(classic ? StandardFonts.TimesRoman : StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(classic ? StandardFonts.TimesRomanBold : StandardFonts.HelveticaBold);
+  const colors = invoiceColors(doc.accent), INK = [0.1, 0.12, 0.2], GREY = [0.36, 0.39, 0.48], RULE = [0.82, 0.84, 0.89];
+  const paint = (c) => rgb(...c);
+  const [W, H] = INVOICE_PAPER[doc.paper], M = 48, R = W - M, BOTTOM = H - 60;
+  let page, y, pictures = 0;
+
+  // Text. drawText applies no kerning, so widths are summed letter by letter.
+  const widths = new Map(), scale = 4, pen = document.createElement("canvas").getContext("2d");
+  const penFont = (s) => `${s.bold ? "bold " : ""}${s.size * scale}px ${classic ? '"Times New Roman", Times, serif' : "Helvetica, Arial, sans-serif"}`;
+  const measure = (text, s) => {
+    if (!WIN_ANSI.test(text)) { pen.font = penFont(s); return pen.measureText(text).width / scale; }
+    let sum = 0;
+    for (const ch of text) {
+      const key = (s.bold ? "b" : "r") + ch;
+      if (!widths.has(key)) widths.set(key, (s.bold ? bold : regular).widthOfTextAtSize(ch, 1));
+      sum += widths.get(key);
+    }
+    return sum * s.size;
+  };
+  const letters = (text) => (Intl.Segmenter ? Array.from(new Intl.Segmenter().segment(text), (part) => part.segment) : Array.from(text));
+  const wrap = (text, width, s) => text.split("\n").flatMap((paragraph) => {
+    const out = [];
+    let line = "";
+    for (const word of paragraph.split(" ")) {
+      const longer = line ? `${line} ${word}` : word;
+      if (measure(longer, s) <= width) { line = longer; continue; }
+      if (line) out.push(line);
+      line = word;
+      // A word wider than the column is broken between letters.
+      while (measure(line, s) > width) {
+        const parts = letters(line);
+        let n = 1;
+        while (n < parts.length && measure(parts.slice(0, n + 1).join(""), s) <= width) n++;
+        if (n === parts.length) break;
+        out.push(parts.slice(0, n).join(""));
+        line = parts.slice(n).join("");
+      }
+    }
+    return [...out, line];
+  });
+  const write = async (text, x, top, s, align = "left") => {
+    if (!text) return;
+    const width = measure(text, s), left = align === "right" ? x - width : align === "center" ? x - width / 2 : x;
+    const base = H - top - s.size * 0.8, color = s.color || INK;
+    if (WIN_ANSI.test(text)) return page.drawText(text, { x: left, y: base, size: s.size, font: s.bold ? bold : regular, color: paint(color) });
+    // The built-in fonts cannot draw this line, so the browser draws it as a sharp picture.
+    pen.font = penFont(s);
+    const box = pen.measureText(text), up = Math.ceil(box.actualBoundingBoxAscent) + 4, down = Math.ceil(box.actualBoundingBoxDescent) + 4;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(box.width) + 8;
+    canvas.height = up + down;
+    const ctx = canvas.getContext("2d");
+    ctx.font = penFont(s);
+    ctx.fillStyle = cssColor(color);
+    ctx.fillText(text, 4, up);
+    const picture = await pdf.embedPng(canvas.toDataURL("image/png"));
+    page.drawImage(picture, { x: left - 4 / scale, y: base - down / scale, width: canvas.width / scale, height: canvas.height / scale });
+    pictures++;
+  };
+  const rule = (top, color = RULE, thickness = 0.75, from = M, to = R) =>
+    page.drawLine({ start: { x: from, y: H - top }, end: { x: to, y: H - top }, thickness, color: paint(color) });
+  const fillBox = (x, top, width, height, color) => page.drawRectangle({ x, y: H - top - height, width, height, color: paint(color) });
+  const newPage = () => { page = pdf.addPage([W, H]); y = M; };
+  const room = (height) => { if (y + height > BOTTOM) { newPage(); return true; } return false; };
+
+  const small = { size: 8.5, bold: true, color: GREY }, body = { size: 10 }, strong = { size: 11.5, bold: true };
+  const LEAD = 14;
+  // Styled lines for a column, wrapped to its width: [text, style] pairs.
+  const column = (width, ...parts) => parts.flatMap(([text, s]) => wrap(text, width, s).map((line) => [line, s]));
+  const party = (p, width, title) => column(width, ...(title ? [[title, small]] : []), [p.name, strong], ...p.lines.map((line) => [line, body]));
+  // Columns of any length side by side, continuing on the next page if needed.
+  const beside = async (...cols) => {
+    const count = Math.max(...cols.map((c) => c.lines.length));
+    for (let i = 0; i < count; i++) {
+      room(LEAD);
+      for (const { lines, x, align } of cols) if (lines[i]) await write(lines[i][0], x, y, lines[i][1], align);
+      y += LEAD;
+    }
+  };
+
+  newPage();
+  const half = (R - M - 24) / 2;
+  let mark = null;
+  if (logo) {
+    const image = await pdf.embedPng(logo);
+    mark = { image, ...image.scale(Math.min(1, 170 / image.width, 64 / image.height)) };
+  }
+  const drawLogo = (x) => {
+    if (!mark) return;
+    page.drawImage(mark.image, { x, y: H - y - mark.height, width: mark.width, height: mark.height });
+    y += mark.height + 10;
+  };
+  const metaLines = (width) => doc.meta.flatMap(([key, value]) => wrap(value, width - 70, body).map((line, i) => [i ? "" : key, line]));
+  const details = async (left, title) => {
+    const meta = metaLines(half), x = R - half;
+    await beside(
+      { lines: party(left, half, title), x: M },
+      { lines: meta.map(([key]) => [key, { ...body, color: GREY }]), x },
+      { lines: meta.map(([, value]) => [value, body]), x: R, align: "right" },
+    );
+  };
+  if (modern) {
+    const numberStyle = { size: 12, bold: true, color: colors.onFill }, lines = wrap(doc.number, half, numberStyle);
+    const height = Math.max(76, 44 + lines.length * 16);
+    fillBox(0, 0, W, height, colors.fill);
+    await write("Invoice", M, height / 2 - 12, { size: 26, bold: true, color: colors.onFill });
+    for (const [i, line] of lines.entries()) await write(line, R, height / 2 - lines.length * 8 + 2 + i * 16, numberStyle, "right");
+    y = height + 28;
+    drawLogo(M);
+    await beside({ lines: party(doc.from, half, "From"), x: M }, { lines: party(doc.to, half, "Bill to"), x: R - half });
+    y += 14;
+    const cell = (R - M) / doc.meta.length, cells = doc.meta.map(([key, value]) => column(cell - 12, [key, small], [value, body]));
+    room(Math.max(...cells.map((c) => c.length)) * LEAD + 16);
+    rule(y);
+    y += 9;
+    await beside(...cells.map((lines, i) => ({ lines, x: M + i * cell })));
+  } else if (classic) {
+    drawLogo((W - (mark?.width || 0)) / 2);
+    const head = column(R - M, [doc.from.name, { size: 18, bold: true }]);
+    for (const [line, s] of head) { await write(line, W / 2, y, s, "center"); y += 22; }
+    await beside({ lines: party({ name: "", lines: doc.from.lines }, R - M).slice(1), x: W / 2, align: "center" });
+    y += 8;
+    rule(y, colors.ink, 1.5);
+    rule(y + 3, colors.ink, 0.5);
+    y += 20;
+    for (const [line, s] of column(R - M, [`Invoice ${doc.number}`, { size: 15, bold: true, color: colors.ink }])) { await write(line, W / 2, y, s, "center"); y += 20; }
+    y += 8;
+    await details(doc.to, "Bill to");
+  } else {
+    const title = column(half, ["Invoice", { size: 24, bold: true, color: colors.ink }]), number = column(half, [doc.number, strong]);
+    const top = y;
+    await write(title[0][0], R, y, title[0][1], "right");
+    y += 32;
+    for (const [line, s] of number) { await write(line, R, y, s, "right"); y += LEAD; }
+    const after = y;
+    y = top;
+    drawLogo(M);
+    await beside({ lines: party(doc.from, half), x: M });
+    if (pdf.getPageCount() === 1) y = Math.max(y, after);
+    y += 12;
+    rule(y);
+    y += 14;
+    await details(doc.to, "Bill to");
+  }
+  y += 18;
+
+  // Items. Number columns are as wide as their longest value; the description gets the rest.
+  const numbers = [["Qty", "qty"], ["Price", "price"], ...(doc.perLineTax ? [["Tax", "tax"]] : []), ["Amount", "amount"]];
+  const headStyle = { size: 9, bold: true, color: modern ? colors.onFill : classic ? INK : colors.ink };
+  const pad = modern || classic ? 7 : 0;
+  let edge = R - pad;
+  const cols = numbers.reverse().map(([label, key]) => {
+    const right = edge, width = Math.max(measure(label, headStyle), ...doc.lines.map((line) => measure(line[key], body)));
+    edge -= width + 16;
+    return { label, key, right };
+  });
+  const tableHead = async () => {
+    if (modern) fillBox(M, y, R - M, 22, colors.fill);
+    if (classic) { rule(y, INK, 0.75); rule(y + 22, INK, 0.75); }
+    await write("Description", M + pad, y + 7, headStyle);
+    for (const col of cols) await write(col.label, col.right, y + 7, headStyle, "right");
+    if (!modern && !classic) rule(y + 22, colors.ink, 1.25);
+    y += 22;
+  };
+  room(22 + LEAD + 12);
+  await tableHead();
+  for (const item of doc.lines) {
+    const lines = wrap(item.desc, edge - M - pad, body);
+    // Keep an item whole when a fresh page can hold it. Otherwise let it run over.
+    const height = lines.length * LEAD + 12, whole = height < BOTTOM - M - 22;
+    if (room(whole ? height : LEAD * 3 + 12)) await tableHead();
+    y += 6;
+    for (const col of cols) await write(item[col.key], col.right, y, body, "right");
+    for (const line of lines) {
+      if (room(LEAD)) { await tableHead(); y += 6; }
+      await write(line, M + pad, y, body);
+      y += LEAD;
+    }
+    y += 6;
+    rule(y);
+  }
+  if (classic) rule(y, INK, 0.75);
+
+  // Totals stay together on one page.
+  const totalsWidth = 320, tx = R - totalsWidth;
+  const totals = doc.rows.map((r) => {
+    const s = r.kind ? { size: r.kind === "due" ? 13 : 11, bold: true, color: r.kind === "due" ? (modern ? colors.onFill : colors.ink) : INK } : body;
+    const labelStyle = r.kind ? s : { ...body, color: GREY };
+    return { ...r, s, labelStyle, lines: wrap(r.label, totalsWidth - 2 * pad - measure(r.value, s) - 14, labelStyle) };
+  });
+  const rowHeight = (r) => r.lines.length * LEAD + (r.kind === "due" ? 16 : 5);
+  y += 12;
+  room(totals.reduce((sum, r) => sum + rowHeight(r), 0));
+  for (const r of totals) {
+    const height = rowHeight(r), top = y + (r.kind === "due" ? 8 : 2);
+    if (r.kind === "due") modern ? fillBox(tx, y, totalsWidth, height, colors.fill) : rule(y + 1, classic ? INK : colors.ink, 1, tx);
+    for (const [i, line] of r.lines.entries()) await write(line, tx + pad, top + i * LEAD, r.labelStyle);
+    await write(r.value, R - pad, top, r.s, "right");
+    y += height;
+  }
+  for (const [title, text] of [["Payment", doc.payment], ["Notes", doc.notes]]) {
+    if (!text) continue;
+    y += 18;
+    room(LEAD * 2 + 2);
+    await write(title, M, y, { ...small, color: colors.ink });
+    y += LEAD + 1;
+    for (const line of wrap(text, R - M, body)) {
+      room(LEAD);
+      await write(line, M, y, body);
+      y += LEAD;
+    }
+  }
+  const pages = pdf.getPages();
+  if (pages.length > 1) {
+    const s = { size: 8.5, color: GREY }, name = wrap(`Invoice ${doc.number}`, half * 1.5, s)[0];
+    for (const [i, each] of pages.entries()) {
+      page = each;
+      await write(name, M, H - 38, s);
+      await write(`Page ${i + 1} of ${pages.length}`, R, H - 38, s, "right");
+    }
+  }
+  return { bytes: await pdf.save(), pages: pages.length, pictures };
+}
+
+// Redraws a PNG or JPG through a canvas, which drops EXIF and other metadata.
+// The result is always a PNG, so saving and loading a draft loses nothing.
+async function invoiceLogo(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement("canvas"), shrink = Math.min(1, 700 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * shrink));
+  canvas.height = Math.max(1, Math.round(bitmap.height * shrink));
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/png");
+}
+const invoiceToday = () => {
+  const now = new Date();
+  return new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+const invoice = {
+  id: "invoice",
+  name: "Invoice generator",
+  desc: "Fill in a form and download a clean PDF invoice, with no signup or watermark.",
+  category: "PDF",
+  icon: "inv",
+  render(root) {
+    const wrapField = (name, label, control, hint = "") =>
+      `<div class="field" data-field="${name}"><label for="invoice-${name}">${label}</label>${control}${hint ? `<span class="hint" id="invoice-${name}-hint">${hint}</span>` : ""}<span class="error" id="invoice-${name}-error"></span></div>`;
+    const about = (name, hint) => `aria-describedby="${hint ? `invoice-${name}-hint ` : ""}invoice-${name}-error"`;
+    const input = (name, label, { hint, ...attributes } = {}) =>
+      wrapField(name, label, `<input id="invoice-${name}" maxlength="${INVOICE_FIELDS[name][1]}" ${Object.entries({ type: "text", autocomplete: "off", ...attributes }).map(([k, v]) => `${k}="${esc(v)}"`).join(" ")} ${about(name, hint)}>`, hint);
+    const area = (name, label, placeholder = "") =>
+      wrapField(name, label, `<textarea id="invoice-${name}" class="inv-area" maxlength="${INVOICE_FIELDS[name][1]}" placeholder="${esc(placeholder)}" ${about(name)}></textarea>`);
+    const select = (name, label, options, hint) =>
+      wrapField(name, label, `<select id="invoice-${name}" ${about(name, hint)}>${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select>`, hint);
+    const group = (title, body) => `<fieldset class="inv-group"><legend>${title}</legend>${body}</fieldset>`;
+    const two = (...fields) => `<div class="grid-two">${fields.join("")}</div>`;
+    const decimal = { inputmode: "decimal" }, kinds = [["percent", "%"], ["fixed", "Fixed amount"]];
+    root.innerHTML = io(
+      pane("in", {
+        title: "Invoice details",
+        body: group("From",
+          input("from-name", "Your name or business") + area("from-address", "Address") +
+          two(input("from-email", "Email", { type: "email" }), input("from-phone", "Phone or website")) +
+          input("from-taxid", "Tax ID (VAT, GST, EIN)") +
+          `<label class="check"><input id="invoice-remember" type="checkbox"> Save my sender details in this browser</label>
+          <div class="row"><span class="hint grow" id="invoice-remember-note" role="status"></span><button type="button" class="button small" id="invoice-forget" hidden>Forget saved details</button></div>`) +
+        group("Bill to",
+          input("to-name", "Client name") + area("to-address", "Address") +
+          two(input("to-email", "Email", { type: "email" }), input("to-taxid", "Tax ID"))) +
+        group("Details",
+          two(input("number", "Invoice number"), input("po", "PO number")) +
+          two(input("issued", "Issue date", { type: "date" }), input("due", "Due date", { type: "date" })) +
+          select("currency", "Currency", [...Object.keys(INVOICE_CURRENCIES).map((code) => [code, code]), ["custom", "Other"]]) +
+          `<div class="grid-two" id="invoice-custom" hidden>${input("code", "Currency code", { placeholder: "CHF" })}${input("symbol", "Symbol (optional)", { placeholder: "Fr." })}</div>
+          <span class="hint" id="invoice-currency-note"></span>`) +
+        group("Items", `<ol id="invoice-items" class="inv-items" aria-label="Items"></ol><div><button type="button" class="button small" id="invoice-add">Add item</button></div>`) +
+        group("Totals",
+          two(select("discount-type", "Discount type", kinds), input("discount", "Discount", decimal)) +
+          two(select("tax-type", "Tax type", kinds), input("tax", "Tax", decimal)) +
+          input("tax-name", "Tax name", { hint: "Shown on the invoice, for example VAT or GST. An item with its own tax % uses that instead of the % here." }) +
+          two(input("shipping", "Shipping", { ...decimal, hint: "Added after tax." }), input("paid", "Amount paid", decimal))) +
+        group("Payment and notes", area("payment", "Payment terms and instructions", "Bank details, payment link, terms") + area("notes", "Notes")) +
+        group("Design",
+          two(select("layout", "Layout", Object.entries(INVOICE_LAYOUTS)), select("paper", "Page size", [["a4", "A4"], ["letter", "US Letter"]])) +
+          `<div class="field"><label for="invoice-accent">Accent color</label><input id="invoice-accent" type="color"></div>
+          <div class="field"><label for="invoice-logo">Logo (PNG or JPG)</label><input id="invoice-logo" type="file" accept="image/png,image/jpeg" aria-describedby="invoice-logo-hint invoice-logo-error"><span class="hint" id="invoice-logo-hint">Redrawn on this device, which removes EXIF data such as location.</span><span class="error" id="invoice-logo-error" role="alert"></span></div>
+          <div><button type="button" class="button small" id="invoice-logo-remove" hidden>Remove logo</button></div>`) +
+        group("Draft",
+          `<div><button type="button" class="button" id="invoice-draft">Download draft (JSON)</button></div>
+          <div class="field"><label for="invoice-load">Load a draft</label><input id="invoice-load" type="file" accept="application/json,.json" aria-describedby="invoice-load-hint invoice-load-error"><span class="hint" id="invoice-load-hint">Replaces everything in the form. Nothing here is kept when you leave, so download a draft to continue later.</span><span class="error" id="invoice-load-error" role="alert"></span></div>`),
+      }),
+      pane("out", {
+        title: "Preview",
+        body: `<div class="inv-output"><div class="row"><button type="button" class="button primary" id="invoice-run" disabled>Download PDF</button><p class="status grow" id="invoice-status" role="status"></p></div>
+          <p class="hint" id="invoice-pictures" hidden>Some of this text uses letters that the built-in PDF fonts do not have. It will look right in the PDF, but as a picture that cannot be selected or searched.</p>
+          <div id="invoice-preview" class="inv-preview" role="region" aria-label="Invoice preview" tabindex="0"></div></div>`,
+      }),
+    );
+    const panel = $(root, ".io"), at = (name) => $(panel, `#invoice-${name}`);
+    const run = at("run"), status = at("status"), list = at("items");
+    let items = [], logo = "", logoTurn = 0, asked = false, ready = false;
+    const newItem = () => Object.fromEntries(Object.entries(INVOICE_ITEM).map(([key, [value]]) => [key, value]));
+    const read = () => Object.fromEntries(Object.keys(INVOICE_FIELDS).map((name) => [name, at(name).value]));
+    const say = (text, state = "") => { status.textContent = text; status.dataset.state = state; };
+    // Puts values in the form. A value the control refuses falls back to the default.
+    function put(values) {
+      for (const [name, [initial, longest]] of Object.entries(INVOICE_FIELDS)) {
+        const value = name in values ? values[name] : initial, control = at(name);
+        control.value = value.slice(0, longest);
+        if (control.tagName === "SELECT" && control.selectedIndex < 0) control.value = initial;
+        if (control.type === "color" && !/^#[\da-f]{6}$/i.test(value)) control.value = initial;
+      }
+    }
+    function paintItems(focus) {
+      list.innerHTML = items.map((item, i) => {
+        const n = i + 1, id = (key) => `item-${i}-${key}`;
+        const cell = (key, label, visible) => `<div class="field"><label for="invoice-${id(key)}"><span class="sr-only">Item ${n} </span>${visible}</label><input id="invoice-${id(key)}" data-i="${i}" data-key="${key}" inputmode="decimal" autocomplete="off" maxlength="${INVOICE_ITEM[key][1]}" value="${esc(item[key])}" aria-describedby="invoice-${id(key)}-error"><span class="error" id="invoice-${id(key)}-error"></span></div>`;
+        return `<li><div class="inv-item-head"><strong>Item ${n}</strong><span class="button-group"><button type="button" class="button small" data-act="up" data-i="${i}" aria-label="Move item ${n} up" ${i ? "" : "disabled"}>↑</button><button type="button" class="button small" data-act="down" data-i="${i}" aria-label="Move item ${n} down" ${i === items.length - 1 ? "disabled" : ""}>↓</button><button type="button" class="button small" data-act="remove" data-i="${i}" aria-label="Remove item ${n}">✕</button></span></div>
+          <div class="field"><label for="invoice-${id("desc")}"><span class="sr-only">Item ${n} </span>Description</label><textarea id="invoice-${id("desc")}" class="inv-desc" rows="2" data-i="${i}" data-key="desc" maxlength="${INVOICE_ITEM.desc[1]}" aria-describedby="invoice-${id("desc")}-error">${esc(item.desc)}</textarea><span class="error" id="invoice-${id("desc")}-error"></span></div>
+          <div class="inv-item-numbers">${cell("qty", "quantity", "Quantity")}${cell("price", "unit price", "Unit price")}${cell("tax", "tax", "Tax %")}</div>
+          <p class="inv-item-amount">Amount <strong id="invoice-${id("amount")}"></strong></p></li>`;
+      }).join("");
+      // Painting replaces the controls, so put keyboard focus back where it was.
+      if (focus) (list.querySelector(focus) || at("add")).focus();
+    }
+    function update() {
+      const field = read(), doc = prepareInvoice(field, items);
+      at("custom").hidden = field.currency !== "custom";
+      const code = invoiceCurrency(field), symbol = field.currency === "custom" ? field.symbol.trim() : INVOICE_CURRENCIES[field.currency];
+      at("currency-note").textContent = symbol && !WIN_ANSI.test(symbol) && code.prefix ? `The built-in PDF fonts have no ${symbol} sign, so amounts show ${code.code} instead.` : "";
+      panel.querySelectorAll("[aria-invalid]").forEach((el) => el.removeAttribute("aria-invalid"));
+      panel.querySelectorAll("[data-field] .error, .inv-items .error").forEach((el) => { el.textContent = ""; });
+      doc.shown = doc.problems.filter((p) => asked || !p.missing);
+      for (const { id, text } of doc.shown) {
+        at(id).setAttribute("aria-invalid", "true");
+        at(`${id}-error`).textContent = text;
+      }
+      items.forEach((_, i) => { at(`item-${i}-amount`).textContent = doc.lines.find((line) => line.index === i)?.amount || "–"; });
+      at("pictures").hidden = WIN_ANSI.test([doc.from.name, doc.to.name, ...doc.from.lines, ...doc.to.lines, doc.number, ...doc.meta.flat(), ...doc.rows.map((r) => r.label), ...doc.lines.map((l) => l.desc), doc.payment, doc.notes].join(" ").replaceAll("\n", " "));
+      at("preview").innerHTML = invoicePreview(doc, logo);
+      at("logo-remove").hidden = !logo;
+      return doc;
+    }
+    function changed() {
+      const { shown } = update();
+      if (ready) say(shown.length ? `Fix ${shown.length} field${shown.length === 1 ? "" : "s"}.` : "", shown.length ? "error" : "");
+    }
+    const fileName = (extension) => `invoice-${at("number").value.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^[-.]+|[-.]+$/g, "") || "draft"}.${extension}`;
+
+    // Sender details: kept only while the box is ticked, and only these five fields.
+    const sender = () => {
+      try { return JSON.parse(get(INVOICE_KEY, "null")); } catch { return null; }
+    };
+    function saveSender() {
+      save(INVOICE_KEY, JSON.stringify(Object.fromEntries(INVOICE_SENDER.map((name) => [name, at(name).value]))));
+      const kept = !!sender();
+      at("remember").checked = kept;
+      at("forget").hidden = !kept;
+      at("remember-note").textContent = kept ? "Saved on this device: name, address, email, phone and tax ID." : "This browser did not allow saving.";
+    }
+    function forgetSender() {
+      try { localStorage.removeItem(INVOICE_KEY); } catch {}
+      at("remember").checked = false;
+      at("forget").hidden = true;
+      at("remember-note").textContent = "Saved details removed from this browser.";
+    }
+    at("remember").onchange = (e) => (e.target.checked ? saveSender() : forgetSender());
+    at("forget").onclick = () => { forgetSender(); at("remember").focus(); };
+
+    panel.oninput = (e) => {
+      const { i, key } = e.target.dataset;
+      if (key) items[i][key] = e.target.value;
+      if (at("remember").checked && INVOICE_SENDER.includes(e.target.id.slice("invoice-".length))) saveSender();
+      if (e.target.type !== "file" && e.target.id !== "invoice-remember") changed();
+    };
+    list.onclick = (e) => {
+      const button = e.target.closest("[data-act]");
+      if (!button) return;
+      const i = Number(button.dataset.i), act = button.dataset.act, j = i + (act === "up" ? -1 : 1);
+      let focus;
+      if (act === "remove") {
+        items.splice(i, 1);
+        if (!items.length) items.push(newItem());
+        focus = `[data-act="remove"][data-i="${Math.min(i, items.length - 1)}"]`;
+      } else {
+        [items[i], items[j]] = [items[j], items[i]];
+        focus = `[data-i="${j}"][data-act="${act}"]:not([disabled]), [data-i="${j}"][data-act]:not([disabled])`;
+      }
+      paintItems(focus);
+      changed();
+    };
+    at("add").onclick = () => {
+      if (items.length >= INVOICE_MAX_ITEMS) { say(`An invoice can have up to ${INVOICE_MAX_ITEMS} items.`, "error"); return; }
+      items.push(newItem());
+      paintItems(`#invoice-item-${items.length - 1}-desc`);
+      changed();
+    };
+    at("logo").onchange = async (e) => {
+      const file = e.target.files[0], turn = ++logoTurn, error = at("logo-error");
+      error.textContent = "";
+      if (!file) return;
+      try {
+        if (!["image/png", "image/jpeg"].includes(file.type)) throw Error("type");
+        const picture = await invoiceLogo(file);
+        if (turn !== logoTurn) return;
+        logo = picture;
+        changed();
+      } catch {
+        if (turn === logoTurn) { error.textContent = "Could not read this image. Choose a PNG or JPG file."; e.target.value = ""; }
+      }
+    };
+    at("logo-remove").onclick = () => {
+      logoTurn++;
+      logo = at("logo").value = at("logo-error").textContent = "";
+      changed();
+      at("logo").focus();
+    };
+    at("draft").onclick = () => {
+      download(JSON.stringify({ type: "oply-invoice", version: 1, fields: read(), items, logo }, null, 2), fileName("json"), "application/json");
+      say("Draft downloaded.", "ok");
+    };
+    at("load").onchange = async (e) => {
+      const file = e.target.files[0], error = at("load-error");
+      error.textContent = "";
+      if (!file) return;
+      const turn = ++logoTurn;
+      try {
+        if (file.size > 20 * 1048576) throw Error("size");
+        const draft = JSON.parse(await file.text());
+        if (draft?.type !== "oply-invoice" || draft.version !== 1 || typeof draft.fields !== "object" || !draft.fields || !Array.isArray(draft.items)) throw Error("shape");
+        const strings = (from, spec) => Object.fromEntries(Object.keys(spec).filter((key) => typeof from?.[key] === "string").map((key) => [key, from[key].slice(0, spec[key][1])]));
+        const picture = /^data:image\/(png|jpeg);base64,/.test(draft.logo) ? await invoiceLogo(await (await fetch(draft.logo)).blob()) : "";
+        if (turn !== logoTurn) return;
+        put(strings(draft.fields, INVOICE_FIELDS));
+        items = draft.items.slice(0, INVOICE_MAX_ITEMS).map((item) => ({ ...newItem(), ...strings(item, INVOICE_ITEM) }));
+        if (!items.length) items.push(newItem());
+        logo = picture;
+        at("logo").value = at("logo-error").textContent = "";
+        asked = false;
+        paintItems();
+        if (at("remember").checked) saveSender();
+        const { shown } = update();
+        say(shown.length ? `Draft loaded. Fix ${shown.length} field${shown.length === 1 ? "" : "s"}.` : "Draft loaded.", shown.length ? "error" : "ok");
+      } catch {
+        error.textContent = "This is not an Oply invoice draft. The form was not changed.";
+      }
+      e.target.value = "";
+    };
+    run.onclick = async () => {
+      asked = true;
+      changed();
+      const doc = update();
+      if (doc.problems.length) { at(doc.problems[0].id).focus(); return; }
+      run.disabled = true;
+      say("Creating PDF…", "busy");
+      try {
+        const name = fileName("pdf"), { bytes, pages, pictures } = await invoicePdf(doc, logo);
+        download(bytes, name, "application/pdf");
+        say(`Downloaded ${name} (${pages} page${pages === 1 ? "" : "s"}, ${fmt(bytes.length)}${pictures ? `, ${pictures} line${pictures === 1 ? "" : "s"} as pictures` : ""}).`, "ok");
+      } catch {
+        say("Could not create the PDF. Your details are still here; download a draft to keep them.", "error");
+      } finally {
+        run.disabled = false;
+      }
+    };
+
+    const saved = sender();
+    put({ issued: invoiceToday(), ...Object.fromEntries(INVOICE_SENDER.filter((name) => typeof saved?.[name] === "string").map((name) => [name, saved[name]])) });
+    if (saved) saveSender();
+    items = [newItem()];
+    paintItems();
+    update();
+    lib().then(() => { ready = true; run.disabled = false; }).catch(() => say("Could not load the PDF library. Reopen this tool when online.", "error"));
+  },
+};
+export const pdfTools = [pdfmerge, pdfsplit, pdforganize, pdfcompress, pdftext, pdfwatermark, pdfunlock, pdfmeta, img2pdf, invoice, ocr];
