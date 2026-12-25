@@ -1018,3 +1018,74 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .redact-stage canvas.passport-canvas { cursor: grab; max-block-size: 420px; }
 .redact-stage canvas.passport-canvas:active { cursor: grabbing; }
 .passport-range-label { justify-content: space-between; gap: 8px; }
+
+/* ── Invoice generator (js/pdf.js) ────────────────────────────────────────── */
+.inv-group { display: grid; gap: var(--s-3); margin: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); min-inline-size: 0; }
+.inv-group legend { padding-inline: 4px; font-size: var(--t-sm); font-weight: 650; }
+.inv-group .grid-two { gap: var(--s-3); }
+.tool-panel .inv-area { min-block-size: 92px; }
+.tool-panel .inv-desc { min-block-size: 68px; }
+.tool-panel [aria-invalid] { border-color: var(--danger); }
+.inv-items { display: grid; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
+.inv-items li { display: grid; gap: var(--s-2); padding: var(--s-3); border-radius: var(--r-2); background: var(--surface-2); min-inline-size: 0; }
+.inv-item-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); font-size: var(--t-sm); }
+.inv-item-numbers { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: var(--s-2); }
+.tool-panel .inv-item-amount { margin: 0; font-size: var(--t-sm); text-align: end; overflow-wrap: anywhere; }
+.inv-item-amount strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.inv-output { display: grid; gap: var(--s-3); min-inline-size: 0; }
+.inv-output .row { align-items: center; }
+/* The preview is the printed page, so it is white paper in both themes. */
+.inv-preview { overflow: auto; border: 1px solid var(--edge); border-radius: var(--r-2); background: #fff; }
+.inv-paper { color-scheme: light; padding: 28px; background: #fff; color: #1a1f33; font: 0.8125rem / 1.45 Helvetica, Arial, sans-serif; overflow-wrap: anywhere; }
+.inv-paper[data-layout="classic"] { font-family: "Times New Roman", Times, serif; font-size: 0.875rem; }
+.inv-paper :is(h3, h4, p, dl, dd) { margin: 0; color: inherit; }
+.inv-paper h3 { color: var(--inv-ink); font-size: 1.625rem; line-height: 1.1; }
+.inv-paper h4 { margin-block-end: 2px; color: #5c637a; font-size: 0.75rem; }
+.inv-paper section { margin-block-start: 18px; }
+.inv-paper section h4 { color: var(--inv-ink); }
+.inv-paper section p { white-space: pre-line; }
+.inv-paper [data-blank] { color: #6a7188; }
+.inv-paper img { display: block; max-inline-size: 170px; max-block-size: 64px; margin-block-end: 10px; }
+.inv-name { font-size: 1.1em; font-weight: 700; }
+.inv-paper header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 16px; padding-block-end: 14px; border-block-end: 1px solid #d1d6e3; }
+.inv-title { font-weight: 700; text-align: end; }
+.inv-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-block: 14px; }
+.inv-paper dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.inv-paper dt { flex: none; color: #5c637a; }
+.inv-paper table { inline-size: 100%; border-collapse: collapse; }
+.inv-paper thead th { border-block-end: 1.5px solid var(--inv-ink); color: var(--inv-ink); font-size: 0.92em; }
+.inv-paper :is(th, td) { padding: 6px 0 6px 12px; text-align: end; vertical-align: top; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.inv-paper table:not(.inv-totals) :is(th, td):first-child { inline-size: 99%; min-inline-size: 90px; padding-inline-start: 0; text-align: start; white-space: pre-line; }
+.inv-paper tbody td { border-block-end: 1px solid #d1d6e3; }
+.inv-paper .inv-totals { inline-size: min(100%, 330px); margin: 10px 0 0 auto; }
+.inv-totals :is(th, td) { padding-block: 3px; border: 0 !important; }
+.inv-paper .inv-totals th { inline-size: auto; padding-inline-start: 0; color: #5c637a; font-weight: 400; text-align: start; white-space: normal; }
+.inv-paper .inv-totals [data-kind="total"] > * { color: inherit; font-weight: 700; }
+.inv-paper .inv-totals [data-kind="due"] > * { padding-block: 7px; border-block-start: 1.5px solid var(--inv-ink) !important; color: var(--inv-ink); font-size: 1.25em; font-weight: 700; }
+.inv-paper[data-layout="classic"] header { display: block; padding: 0; border: 0; text-align: center; }
+.inv-paper[data-layout="classic"] header img { margin-inline: auto; }
+.inv-paper[data-layout="classic"] .inv-from { padding-block-end: 10px; border-block-end: 4px double var(--inv-ink); }
+.inv-paper[data-layout="classic"] .inv-from .inv-name { font-size: 1.6em; }
+.inv-paper[data-layout="classic"] .inv-title { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 0.3em; margin-block-start: 12px; color: var(--inv-ink); font-size: 1.35em; }
+.inv-paper[data-layout="classic"] h3 { font-size: 1em; line-height: inherit; }
+.inv-paper[data-layout="classic"] table:not(.inv-totals) { border-block-end: 1px solid #1a1f33; }
+.inv-paper[data-layout="classic"] thead th { border-block: 1px solid #1a1f33; color: inherit; }
+.inv-paper[data-layout="modern"] { padding-block-start: 0; }
+.inv-paper[data-layout="modern"] .inv-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 -28px 20px; padding: 18px 28px; background: var(--inv-fill); color: var(--inv-on); }
+.inv-paper[data-layout="modern"] h3 { color: inherit; }
+.inv-paper[data-layout="modern"] dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; margin-block-end: 14px; padding-block-start: 10px; border-block-start: 1px solid #d1d6e3; }
+.inv-paper[data-layout="modern"] dl > div { display: block; }
+.inv-paper[data-layout="modern"] dt { font-size: 0.75rem; font-weight: 700; }
+.inv-paper[data-layout="modern"] thead th { border: 0; background: var(--inv-fill); color: var(--inv-on); }
+.inv-paper[data-layout="modern"] :is(th, td):last-child { padding-inline-end: 8px; }
+.inv-paper[data-layout="modern"] table:not(.inv-totals) :is(th, td):first-child, .inv-paper[data-layout="modern"] .inv-totals th { padding-inline-start: 8px; }
+.inv-paper[data-layout="modern"] .inv-totals [data-kind="due"] > * { border: 0 !important; background: var(--inv-fill); color: var(--inv-on); }
+@media (min-width: 901px) {
+  /* The form is long, so the preview and the download button stay in view. */
+  .inv-output { position: sticky; inset-block-start: 16px; grid-template-rows: auto auto minmax(0, 1fr); max-block-size: calc(100dvh - 32px); }
+}
+@media (max-width: 480px) {
+  .inv-paper { padding: 16px; font-size: 0.75rem; }
+  .inv-paper[data-layout="modern"] .inv-title { margin-inline: -16px; padding-inline: 16px; }
+  .inv-paper :is(th, td) { padding-inline-start: 8px; }
+}

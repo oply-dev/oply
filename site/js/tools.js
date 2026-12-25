@@ -98,6 +98,7 @@ export const TOOLS = [
   t("pdforganize", "Organize PDF pages", "Reorder, rotate and delete the pages of a PDF.", "PDF", "1↕2", "pdf", "rotate reorder delete remove rearrange"),
   t("pdfwatermark", "Watermark PDF", "Add a centered or tiled text watermark to selected PDF pages.", "PDF", "Aa", "pdf", "stamp draft copy confidential"),
   t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),
+  t("invoice", "Invoice generator", "Fill in a form and download a clean PDF invoice, with no signup or watermark.", "PDF", "inv", "pdf", "bill billing freelance contractor receipt vat gst tax template"),
   t("ocr", "Image to text OCR", "Extract English text from an image on your device.", "PDF", "[a]", "pdf", "scan recognize recognise"),
 
   // Converters
