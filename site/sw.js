@@ -28,6 +28,8 @@ const FILES = [
   "js/privacy.js",
   "js/images.js",
   "js/pdf.js",
+  "js/pdftable.js",
+  "js/pdftable-core.js",
   "js/converters.js",
   "js/visits.js",
   "js/labs.js",

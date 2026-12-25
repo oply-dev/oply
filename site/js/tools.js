@@ -95,6 +95,7 @@ export const TOOLS = [
   t("pdfcompress", "Compress PDF", "Shrink a PDF by recompressing its photos, without uploading it.", "PDF", "-kb", "pdf", "shrink reduce size smaller email upload"),
   t("pdfsplit", "PDF split & extract", "Pick pages from a PDF or split it into single pages.", "PDF", "a|b", "pdf", "pages separate"),
   t("pdftext", "PDF to text", "Pull the text out of a PDF to copy, search or save as .txt.", "PDF", "txt", "pdf", "extract copy text layer convert txt"),
+  t("pdftable", "PDF table to CSV / Excel", "Turn the tables in a PDF into rows and columns, fix them, and save as Excel or CSV.", "PDF", "a|1", "pdftable", "extract table spreadsheet xlsx google sheets bank statement invoice price list convert tabula"),
   t("pdforganize", "Organize PDF pages", "Reorder, rotate and delete the pages of a PDF.", "PDF", "1↕2", "pdf", "rotate reorder delete remove rearrange"),
   t("pdfwatermark", "Watermark PDF", "Add a centered or tiled text watermark to selected PDF pages.", "PDF", "Aa", "pdf", "stamp draft copy confidential"),
   t("img2pdf", "Images to PDF", "Turn a collection of JPG or PNG images into one PDF.", "PDF", "2pdf", "pdf", "photos scan"),

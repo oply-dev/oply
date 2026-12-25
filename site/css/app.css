@@ -1019,6 +1019,28 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .redact-stage canvas.passport-canvas:active { cursor: grabbing; }
 .passport-range-label { justify-content: space-between; gap: 8px; }
 
+/* ── PDF table to CSV / Excel (js/pdftable.js) ────────────────────────────── */
+/* A table needs the full width, so this tool stacks its panes at every size. */
+.io:has(.pt-grid) { grid-template-columns: minmax(0, 1fr); }
+.io:has(.pt-grid) .io-link { justify-self: center; }
+.io.is-working:has(.pt-grid) .io-link::before { animation-name: mote-run-y; }
+.pt-options { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); align-items: start; gap: var(--s-3); }
+.pt-tools { display: grid; gap: var(--s-2); }
+.pt-scroll { max-block-size: 560px; scroll-padding: 34px 12px 12px 48px; border: 1px solid var(--line); border-radius: var(--r-2); }
+.pt-grid { border-collapse: separate; border-spacing: 0; font-size: var(--t-sm); }
+.pt-grid th { padding: 6px 10px; background: var(--surface-2); color: var(--ink-2); font-size: var(--t-xs); font-weight: 600; text-align: center; }
+.pt-grid thead th { position: sticky; inset-block-start: 0; z-index: 2; border-block-end: 1px solid var(--line); }
+.pt-grid tbody th { position: sticky; inset-inline-start: 0; z-index: 1; border-inline-end: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.pt-grid thead th:first-child { inset-inline-start: 0; z-index: 3; }
+.pt-grid td { padding: 0; border-block-end: 1px solid var(--line); border-inline-end: 1px solid var(--line); }
+.tool-panel .pt-grid input { inline-size: auto; min-inline-size: 100%; min-block-size: 34px; padding: 5px 9px; border: 0; border-radius: 0; background: var(--surface); font-size: inherit; }
+.tool-panel .pt-grid input.is-number { text-align: end; font-variant-numeric: tabular-nums; }
+.tool-panel .pt-grid .pt-head input { background: var(--surface-2); font-weight: 650; }
+.tool-panel .pt-grid input.is-odd { outline: 2px dashed var(--danger); outline-offset: -3px; }
+.tool-panel .pt-grid input.is-spot { box-shadow: inset 0 0 0 2px var(--edge); }
+.tool-panel .pt-grid input:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+@media (max-width: 900px) { .pt-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pt-pick { grid-column: 1 / -1; } }
+
 /* ── Invoice generator (js/pdf.js) ────────────────────────────────────────── */
 .inv-group { display: grid; gap: var(--s-3); margin: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); min-inline-size: 0; }
 .inv-group legend { padding-inline: 4px; font-size: var(--t-sm); font-weight: 650; }
