@@ -866,7 +866,10 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .breath-circle { display: grid; place-items: center; width: 150px; height: 150px; border-radius: 50%; color: var(--tile-ink); background: var(--cat-motion); text-align: center; will-change: transform; }
 .breath-circle strong { font-size: 19px; }
 @media (max-width: 480px) { .sort-lanes { grid-template-columns: 1fr; } .simulation-controls { align-items: stretch; } }
-@media (prefers-reduced-motion: reduce) { .tool-panel *, .tool-panel *::before, .tool-panel *::after { transition-duration: 0s !important; animation-duration: 0s !important; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}
 @keyframes graph-pop { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes graph-label-slide { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: translateX(0); } }
 .graph-commit { animation: graph-pop .3s ease-out both; }
