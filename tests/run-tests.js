@@ -932,6 +932,56 @@ t('units', async p => { const root='[data-testid=tool-units]'; await p.selectOpt
   const setBy = async (n, re) => { const v = await p.locator(`${root} select >> nth=${n}`).evaluate((s,src)=>{const r=new RegExp(src,'i'); const o=[...s.options].find(o=>r.test(o.text)||r.test(o.value)); return o&&o.value;}, re.source); if(v==null) throw new Error('option '+re); await p.selectOption(`${root} select >> nth=${n}`, v); };
   await setBy(0,/length/); await setBy(1,/kilomet|^km/); await setBy(2,/^(meter|metre|m)\b|^m$|\(m\)/); await fill(p,'unit-value','2.5'); await p.waitForTimeout(250); has((await txt(p,'unit-result')).replace(/[, ]/g,''),'2500'); });
 t('numbase', async p => { const s = p.locator('[data-testid=tool-numbase] input'); await p.fill('#numbase-decimal','255'); await p.waitForTimeout(250); const vals = await s.evaluateAll(e=>e.map(x=>x.value.toLowerCase())); if(!vals.includes('ff')||!vals.includes('11111111')) throw new Error('numbase '+vals); });
+t('xlsxcsv', async p => {
+  const save = async id => {
+    const [download] = await Promise.all([p.waitForEvent('download'), click(p, id)]);
+    return [download.suggestedFilename(), fs.readFileSync(await download.path())];
+  };
+  await p.setInputFiles('#xlsx-file', path.join(FX, 'sheets.xlsx'));
+  await p.waitForSelector('#xlsx-save:enabled');
+  eq(await p.locator('#xlsx-sheet option').count(), 2);
+  eq(await p.locator('#xlsx-body tr').count(), 5);
+  eq(await p.locator('#xlsx-body img').count(), 0);
+  has(await txt(p, 'xlsx-status'), 'no saved result');
+  has(await txt(p, 'xlsx-notes'), 'hidden');
+  const [name, csv] = await save('xlsx-save');
+  eq(name, 'Sales & costs.csv');
+  eq(csv.toString('utf8'), '\uFEFF"Café, ""A""\n北 & 南",,<img src=x>,\'=1+1\r\n,,,\r\n2011-07-05T12:00:00,-12.50,#N/A,TRUE\r\nEast;West,,,11\r\n,,,\r\n');
+
+  await p.check('#xlsx-expand');
+  await p.waitForSelector('#xlsx-save:enabled');
+  eq(await p.locator('#xlsx-body tr').nth(4).locator('td').nth(1).innerText(), 'East;West');
+  await p.uncheck('#xlsx-guard');
+  await p.uncheck('#xlsx-bom');
+  await p.selectOption('#xlsx-separator', ';');
+  const [, scsv] = await save('xlsx-save');
+  eq(scsv[0], 34, 'no BOM');
+  has(scsv.toString(), ';=1+1\r\n');
+  has(scsv.toString(), '"East;West";"East;West";;11\r\n');
+  await p.selectOption('#xlsx-sheet', { index: 1 });
+  await p.selectOption('#xlsx-separator', 'tab');
+  const [tabName, tsv] = await save('xlsx-save');
+  eq(tabName, 'Dates.tsv');
+  eq(tsv.toString(), '1900-02-28\t1900-02-29\t1900-03-01\r\n06:00:00\t36:00:00\tFALSE\r\n');
+
+  const [, archive] = await save('xlsx-all');
+  const entries = await p.evaluate(async data => {
+    const { unzip } = await import('./js/more.js');
+    return (await unzip(new Uint8Array(data))).map(f => [f.name, new TextDecoder().decode(f.bytes)]);
+  }, [...archive]);
+  eq(entries.length, 2);
+  eq(entries[0][0], '1 - Sales & costs.tsv');
+  has(entries[0][1], 'East;West\tEast;West\t\t11\r\n');
+  eq(entries[1][0], '2 - Dates.tsv');
+  eq(entries[1][1], tsv.toString());
+  await click(p, 'xlsx-clear');
+  eq(await p.locator('#xlsx-save').isDisabled(), true);
+  eq(await p.locator('#xlsx-body tr').count(), 0);
+  await p.setInputFiles('#xlsx-file', { name: 'broken.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('broken') });
+  await p.waitForFunction(() => document.querySelector('#xlsx-status').textContent.includes('damaged'));
+  eq(await p.locator('#xlsx-all').isDisabled(), true);
+});
+
 t('vcard', async p => {
   const zlib = require('zlib');
   const vcf1 = [
@@ -1393,10 +1443,11 @@ t('breathe', async p => {
       await p.goto(base); await p.waitForTimeout(500); await go(p, '#/tool/json'); await p.waitForTimeout(300); check(sent.length === 0, 'beacon sent from ' + base); await ctx.close();
     } catch (e) { ok = false; detail.push('browser: ' + e.message.split('\n')[0].slice(0, 200)); }
     results.push({id:'visit-beacon', ok, detail: ok ? 'worker allowlist enforced; page sends only allowlisted names on oply.dev, none when opted out or off-host; no cookies or IDs' : detail.slice(0, 3).join(' | ')}); }
-  // PDF table to CSV / Excel: the row, column and number rules (node:test suite in tests/pdftable.test.mjs)
-  { const r = require('child_process').spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(__dirname, 'pdftable.test.mjs')], { encoding: 'utf8', timeout: 60000 });
+  for (const [suite, id] of [['pdftable', 'pdftable-core'], ['xlsx', 'xlsx-core']]) {
+    const r = require('child_process').spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(__dirname, suite + '.test.mjs')], { encoding: 'utf8', timeout: 60000 });
     const count = k => Number((r.stdout || '').match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] || 0); const bad = [...(r.stdout || '').matchAll(/^\s*not ok \d+ - (.+)/gm)].map(m => m[1]);
-    results.push({ id: 'pdftable-core', ok: r.status === 0 && count('pass') > 0, detail: `${count('pass')}/${count('tests')} cases` + (bad.length ? ': failed ' + bad.join(', ') : '') }); }
+    results.push({ id, ok: r.status === 0 && count('pass') > 0, detail: `${count('pass')}/${count('tests')} cases` + (bad.length ? ': failed ' + bad.join(', ') : '') });
+  }
   // oply-bridge: origin, host, pairing and CLI handling; MCP tool list (node:test suites in bridge/test)
   { const { spawnSync } = require('child_process'); const dir = path.join(__dirname, '..', 'bridge', 'test');
     const files = fs.readdirSync(dir).filter(f => f.endsWith('.test.mjs')).map(f => path.join(dir, f));

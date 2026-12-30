@@ -673,10 +673,10 @@ function serializeCard(card, stripSet) {
   return `BEGIN:VCARD\r\n${lines.join("\r\n")}\r\nEND:VCARD\r\n`;
 }
 
-function csvCell(value, formulaSafe) {
+export function csvCell(value, formulaSafe, separator = ",") {
   let s = String(value ?? "");
   if (formulaSafe && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return s.includes(separator) || /["\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 function buildVCardCsv(cards, columns, formulaSafe) {
@@ -1000,4 +1000,157 @@ const vcard = {
   },
 };
 
-export const converterTools = [units, numbase, vcard];
+const xlsxcsv = {
+  id: "xlsxcsv",
+  name: "Excel (XLSX) to CSV",
+  desc: "Preview a workbook and save one sheet or all sheets as CSV or TSV.",
+  category: "Converters",
+  icon: "x→c",
+  render(root) {
+    root.innerHTML = io(
+      pane("in", {
+        title: "Workbook",
+        tools: `<button type="button" class="button small quiet" id="xlsx-clear">Clear</button>`,
+        body: `<div class="field"><label for="xlsx-file">Open an Excel workbook (.xlsx)</label>
+          <input id="xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+          <span class="hint">The file stays in this tab. Formulas use their last saved results and are never run.</span></div>
+          <div class="field"><label for="xlsx-sheet">Worksheet</label><select id="xlsx-sheet" disabled></select></div>
+          <div class="field"><label for="xlsx-separator">Column separator</label>
+          <select id="xlsx-separator"><option value=",">Comma (CSV)</option><option value=";">Semicolon (CSV)</option><option value="tab">Tab (TSV)</option></select></div>
+          <div class="vc-checks">
+          <label class="check"><input type="checkbox" id="xlsx-expand"> Repeat values across merged cells</label>
+          <label class="check"><input type="checkbox" id="xlsx-bom" checked> Include UTF-8 BOM for Excel</label>
+          <label class="check"><input type="checkbox" id="xlsx-guard" checked> Guard formula-like text in downloads</label>
+          </div>`,
+        foot: `<p id="xlsx-status" class="status" role="status">Choose a workbook to preview its sheets.</p>`,
+      }),
+      pane("out", {
+        title: "Preview",
+        tools: `<button type="button" class="button small primary" id="xlsx-save" disabled>Download CSV</button>
+          <button type="button" class="button small" id="xlsx-all" disabled>All sheets (.zip)</button>`,
+        body: `<p class="hint" id="xlsx-count">Up to 100 rows and 50 columns. Downloads include the full sheet.</p>
+          <div class="table-scroll vc-scroll" tabindex="0" role="region" aria-label="Worksheet preview" hidden>
+          <table class="data-table vc-table"><caption class="sr-only">Worksheet preview</caption>
+          <thead id="xlsx-head"></thead><tbody id="xlsx-body"></tbody></table></div>
+          <p class="hint" id="xlsx-notes"></p>`,
+        foot: `<p class="hint">The guard adds an apostrophe before text starting with =, +, - or @. Negative numbers stay numeric.</p>`,
+      }),
+    );
+
+    const el = (name) => $(root, "#xlsx-" + name);
+    const picker = el("sheet"), status = el("status"), table = $(root, ".table-scroll");
+    const hint = el("count").textContent;
+    let worker, lastFocus;
+
+    function busy(working) {
+      if (working && root.contains(document.activeElement)) lastFocus = document.activeElement;
+      const disabled = working || !picker.options.length;
+      picker.disabled = el("save").disabled = el("all").disabled = disabled;
+      for (const id of ["file", "expand", "separator", "guard", "bom"]) el(id).disabled = working;
+      if (!working && document.activeElement === document.body) lastFocus?.focus({ preventScroll: true });
+    }
+
+    function reset(message) {
+      picker.replaceChildren();
+      el("body").replaceChildren();
+      el("head").replaceChildren();
+      table.hidden = true;
+      el("count").textContent = hint;
+      el("notes").textContent = "";
+      status.textContent = message;
+      busy(false);
+    }
+
+    function preview() {
+      if (!picker.options.length) return;
+      busy(true);
+      worker.postMessage({ preview: true, index: picker.selectedIndex, expand: el("expand").checked });
+    }
+
+    function show({ rows, width, height, missing }) {
+      const letters = (n) => (n >= 26 ? String.fromCharCode(64 + Math.floor(n / 26)) : "") + String.fromCharCode(65 + n % 26);
+      const header = (rows[0] || []).map((_, i) => `<th scope="col">${letters(i)}</th>`).join("");
+      el("head").innerHTML = `<tr><th scope="col">#</th>${header}</tr>`;
+      el("body").innerHTML = rows.map((row, i) =>
+        `<tr><th scope="row">${i + 1}</th>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`,
+      ).join("");
+      table.hidden = !rows.length;
+      table.scrollTop = table.scrollLeft = 0;
+      el("count").textContent = height
+        ? `Showing ${rows.length} of ${height.toLocaleString()} rows and ${rows[0].length} of ${width} columns. Only the preview shortens long text.`
+        : "This worksheet is empty.";
+      status.textContent = missing
+        ? `${missing} ${missing === 1 ? "formula has" : "formulas have"} no saved result. Those cells export as blanks.`
+        : "Ready to download.";
+      busy(false);
+    }
+
+    function start() {
+      worker = new Worker(new URL("./xlsx-worker.js", import.meta.url), { type: "module" });
+      worker.onerror = () => {
+        worker.terminate();
+        worker = null;
+        reset("Could not start the workbook reader. Reload this page and try again.");
+      };
+      worker.onmessage = ({ data }) => {
+        if (data.status) status.textContent = data.status;
+        else if (data.error) {
+          status.textContent = data.error;
+          busy(false);
+        } else if (data.sheets) {
+          for (const s of data.sheets) picker.add(new Option(s.name + (s.hidden ? " (hidden)" : "")));
+          picker.selectedIndex = Math.max(0, data.sheets.findIndex((s) => !s.hidden));
+          if (data.sheets.some((s) => s.hidden)) el("notes").textContent = "The ZIP also includes hidden worksheets.";
+          preview();
+        } else if (data.rows) show(data);
+        else if (data.file) {
+          download(data.file, data.name);
+          status.textContent = `Prepared ${data.name}.`;
+          busy(false);
+        }
+      };
+    }
+
+    function save(all) {
+      busy(true);
+      worker.postMessage({
+        all, index: picker.selectedIndex, expand: el("expand").checked,
+        separator: el("separator").value === "tab" ? "\t" : el("separator").value,
+        guard: el("guard").checked, bom: el("bom").checked,
+      });
+    }
+
+    // Load the local worker scripts before a workbook is selected.
+    start();
+    el("file").onchange = () => {
+      const file = el("file").files[0];
+      if (!file) return;
+      reset("Reading workbook…");
+      if (!/\.xlsx$/i.test(file.name)) {
+        worker?.terminate();
+        worker = null;
+        status.textContent = "Choose an .xlsx workbook. Save older .xls files as .xlsx first.";
+        return;
+      }
+      if (!worker) start();
+      busy(true);
+      worker.postMessage({ file });
+    };
+    el("clear").onclick = () => {
+      worker?.terminate();
+      worker = null;
+      reset("Workbook cleared.");
+      el("file").value = "";
+      el("file").focus();
+    };
+    picker.onchange = el("expand").onchange = preview;
+    el("separator").onchange = () => {
+      el("save").textContent = el("separator").value === "tab" ? "Download TSV" : "Download CSV";
+    };
+    el("save").onclick = () => save(false);
+    el("all").onclick = () => save(true);
+    return () => worker?.terminate();
+  },
+};
+
+export const converterTools = [units, numbase, vcard, xlsxcsv];

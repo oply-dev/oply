@@ -4,7 +4,7 @@
 // picked up on the next online visit and nothing ever goes stale. The cache is
 // only the fallback. Cache pdf-lib at install so Watermark PDF can open
 // offline even on first use. The larger qpdf and OCR engines cache on demand.
-const SHELL = "oply-shell-v8";
+const SHELL = "oply-shell-v9";
 const VENDOR = "oply-vendor-v1";
 const FILES = [
   "./",
@@ -31,6 +31,9 @@ const FILES = [
   "js/pdftable.js",
   "js/pdftable-core.js",
   "js/converters.js",
+  "js/unzip.js",
+  "js/xlsx.js",
+  "js/xlsx-worker.js",
   "js/visits.js",
   "js/labs.js",
   "js/labs2.js",

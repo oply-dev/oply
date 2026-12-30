@@ -6,6 +6,7 @@
 // All of them run on this device only. Nothing is uploaded or stored.
 import { $, esc, io, pane, copyButton, clearButton, download, fmt, toast } from "./common.js";
 import { md5 } from "./privacy.js";
+import { inflate, unzip as readZip } from "./unzip.js";
 
 // ── Hidden character scanner ────────────────────────────────────────────────
 // Finds text that a reviewer cannot see but a program or a language model
@@ -2170,61 +2171,8 @@ const agentperms = {
 // RFC 9990 (DMARCbis) layout are read. Nothing is uploaded or looked up.
 
 const MAX_DMARC = 20 * 1048576; // real reports are well under 1 MB
-const MAX_ENTRIES = 50;
-
-async function inflate(bytes, format, budget = { left: MAX_DMARC }) {
-  if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot unpack compressed files. Unpack the report first and open the .xml.");
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
-  const chunks = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    budget.left -= value.length;
-    if (budget.left < 0) { await reader.cancel(); throw new Error("The unpacked reports are larger than 20 MB in total."); }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const c of chunks) { out.set(c, o); o += c.length; }
-  return out;
-}
-
-// Read the entries of a ZIP file (stored or deflate). Returns [{ name, bytes }].
-export async function unzip(bytes, budget = { left: MAX_DMARC }) {
-  try { return await readZip(bytes, budget); } catch (err) { if (err instanceof RangeError) throw new Error("This ZIP file is damaged or incomplete."); throw err; }
-}
-async function readZip(bytes, budget) {
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let eocd = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) throw new Error("This ZIP file is damaged or incomplete.");
-  const count = dv.getUint16(eocd + 10, true);
-  if (count > MAX_ENTRIES) throw new Error(`This ZIP has ${count} files; the limit is ${MAX_ENTRIES}.`);
-  let p = dv.getUint32(eocd + 16, true);
-  if (p === 0xffffffff) throw new Error("ZIP64 archives are not supported.");
-  const files = [];
-  for (let n = 0; n < count && p + 46 <= bytes.length; n++) {
-    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("This ZIP file is damaged.");
-    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
-    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
-    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
-    const local = dv.getUint32(p + 42, true);
-    const name = new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + nlen));
-    p += 46 + nlen + xlen + clen;
-    if (name.endsWith("/") || /(^|\/)__MACOSX\//.test(name) || /(^|\/)\._/.test(name)) continue;
-    if (flags & 1) throw new Error("This ZIP file is password-protected.");
-    if (csize === 0xffffffff || usize > MAX_DMARC) throw new Error("A file in this ZIP is too large.");
-    if (local + 30 > bytes.length || dv.getUint32(local, true) !== 0x04034b50) throw new Error("This ZIP file is damaged.");
-    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
-    if (start + csize > bytes.length) throw new Error("This ZIP file is damaged or incomplete.");
-    const data = bytes.subarray(start, start + csize);
-    if (method === 0) files.push({ name, bytes: data });
-    else if (method === 8) files.push({ name, bytes: await inflate(data, "deflate-raw", budget) });
-    else throw new Error(`This ZIP uses a compression method (${method}) that browsers cannot unpack.`);
-  }
-  return files;
+export function unzip(bytes, budget = { left: MAX_DMARC }) {
+  return readZip(bytes, budget, { maxEntries: 50, maxSize: MAX_DMARC });
 }
 
 const decodeXml = (b) => {
