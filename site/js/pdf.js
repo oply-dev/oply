@@ -418,7 +418,7 @@ export const pdfjs = () =>
 // Rebuild reading order from PDF.js text items: items on the same baseline form a line,
 // lines run top to bottom, and a gap of more than two line heights becomes a blank line.
 // shortcut: multi-column layouts interleave columns line by line; split by x clusters if users ask.
-function pageText(items) {
+export function pageText(items) {
   const lines = [];
   for (const it of items) {
     if (!it.str.trim()) continue;

@@ -1,5 +1,5 @@
 import { $, esc, copyButton, download, get, save } from "./common.js";
-function diffSeq(a, b) {
+export function diffSeq(a, b) {
   if (a.length * b.length > 1000000)
     return [
       ...a.map((x) => ({ type: "remove", value: x })),

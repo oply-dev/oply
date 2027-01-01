@@ -30,6 +30,7 @@ const FILES = [
   "js/pdf.js",
   "js/pdftable.js",
   "js/pdftable-core.js",
+  "js/pdfcompare.js",
   "js/converters.js",
   "js/unzip.js",
   "js/xlsx.js",
