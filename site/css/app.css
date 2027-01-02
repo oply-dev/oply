@@ -1041,6 +1041,15 @@ pre.code.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-panel .pt-grid input:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 @media (max-width: 900px) { .pt-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pt-pick { grid-column: 1 / -1; } }
 
+/* ── Compare PDFs (js/pdfcompare.js) ──────────────────────────────────────── */
+/* Whole lines of a page need the full width, so the panes stack here too. */
+.io:has(.pc-output) { grid-template-columns: minmax(0, 1fr); }
+.io:has(.pc-output) .io-link { justify-self: center; }
+.io.is-working:has(.pc-output) .io-link::before { animation-name: mote-run-y; }
+.pc-output { position: relative; display: grid; gap: var(--s-3); max-block-size: 560px; padding: 12px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--bg); }
+.pc-change { min-inline-size: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); overflow-wrap: anywhere; }
+.pc-change[aria-current] { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+
 /* ── Invoice generator (js/pdf.js) ────────────────────────────────────────── */
 .inv-group { display: grid; gap: var(--s-3); margin: 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-2); min-inline-size: 0; }
 .inv-group legend { padding-inline: 4px; font-size: var(--t-sm); font-weight: 650; }

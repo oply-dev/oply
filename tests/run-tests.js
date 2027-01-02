@@ -618,6 +618,42 @@ t('pdftext', async p => {
   await fill(p, 'pdftext-ranges', ''); await p.setInputFiles('#pdftext-file', path.join(FX, 'locked.pdf')); await run();
   eq(await p.locator('#pdftext-error a').getAttribute('href'), '#/tool/pdfunlock', 'Unlock PDF link'); eq(await out(), '', 'no text from a locked PDF');
 });
+t('pdfcompare', async p => {
+  const { PDFDocument, StandardFonts } = require('../site/vendor/pdf-lib.min.js');
+  const requests = []; p.on('request', r => { if (r.method() !== 'GET' || !/^(blob:|data:)/.test(r.url()) && new URL(r.url()).origin !== new URL(p.url()).origin) requests.push(r.url()); });
+  const A = path.join(FX, 'compare-a.pdf'), B = path.join(FX, 'compare-b.pdf');
+  const pick = (side, file) => p.setInputFiles('#pdfcompare-' + side, typeof file === 'string' ? file : { name: 'made.pdf', mimeType: 'application/pdf', buffer: Buffer.from(file) });
+  const run = async (a, b) => { await pick('a', a); await pick('b', b); await click(p, 'pdfcompare-run'); await p.waitForSelector('#pdfcompare-run:not([disabled])'); };
+  const make = async pages => { const pdf = await PDFDocument.create(); const font = await pdf.embedFont(StandardFonts.Helvetica); for (const lines of pages) { const page = pdf.addPage([595, 842]); lines.forEach((s, i) => page.drawText(s, { x: 40, y: 800 - i * 14, size: 10, font })); } return pdf.save(); };
+  const summary = () => txt(p, 'pdfcompare-summary');
+  const marks = kind => p.locator(`#pdfcompare-output .diff-${kind} mark`).allTextContents();
+  const same = (a, b, m) => eq(JSON.stringify(a), JSON.stringify(b), m);
+  await click(p, 'pdfcompare-run'); has(await txt(p, 'pdfcompare-error'), 'Choose the original PDF first'); eq(await p.evaluate(() => document.activeElement.id), 'pdfcompare-a', 'focus on the missing file');
+  // the two fixtures: a changed amount in a sentence that also wraps differently, a removed line, an added line
+  await run(A, B);
+  eq(await summary(), '3 changes: 7 words added, 4 words removed. Affected: pages 1, 2 of the original, pages 1, 3 of the changed PDF.');
+  same(await marks('remove'), ['900', 'Pets are allowed.'], 'removed'); same(await marks('add'), ['950', 'A deposit of 500 is paid.'], 'added');
+  same(await p.locator('.pc-change h3').allTextContents(), ['Page 1', 'Page 2 of the original PDF', 'Page 3 of the changed PDF'], 'page labels');
+  // keyboard: focus stays on the button, the change is announced, and the list wraps around
+  await p.focus('#pdfcompare-next'); await p.keyboard.press('Enter'); has(await txt(p, 'pdfcompare-where'), 'Change 1 of 3, page 1. Removed: 900. Added: 950.');
+  eq(await p.evaluate(() => document.activeElement.id), 'pdfcompare-next'); eq(await p.locator('#pdfcompare-where').getAttribute('role'), 'status');
+  await p.focus('#pdfcompare-prev'); await p.keyboard.press('Enter'); has(await txt(p, 'pdfcompare-where'), 'Change 3 of 3'); eq(await p.locator('.pc-change[aria-current]').getAttribute('data-change'), '2');
+  // the same text; then the same text with other line breaks
+  await run(A, A); eq(await summary(), 'No text differences.'); eq(await p.locator('#pdfcompare-next').isDisabled(), true); eq(await p.locator('#pdfcompare-output').isVisible(), false);
+  await run(await make([['one two three', 'four']]), await make([['one two', 'three four']])); eq(await summary(), 'No text differences. Some lines break in different places.');
+  // more lines than the line diff can take at once: only the real changes are reported
+  const long = Array.from({ length: 30 }, (_, n) => Array.from({ length: 50 }, (_, i) => i % 5 ? `Clause ${n * 50 + i} applies to both parties.` : 'General terms'));
+  const edited = long.map(lines => [...lines]); edited[0][1] = 'Clause 1 applies to one party.'; edited[14][7] = 'Clause 707 no longer applies.'; edited[29][49] = 'Clause 1499 applies to all parties.';
+  await run(await make(long), await make(edited)); has(await summary(), '3 changes:'); has(await summary(), 'pages 1, 15, 30 of the original');
+  // scanned pages, markup in the text, and files that cannot be read
+  await run(path.join(FX, 'text.pdf'), path.join(FX, 'text.pdf')); has(await txt(p, 'pdfcompare-notes'), 'No text found on page 3 of the original PDF'); eq(await p.locator('#pdfcompare-notes a').getAttribute('href'), '#/tool/ocr'); eq(await summary(), 'No text differences on the pages that have text.');
+  await run(await make([[]]), A); has(await txt(p, 'pdfcompare-error'), 'The original PDF has no text to compare'); eq(await summary(), '', 'no summary for a scan');
+  await run(await make([['plain']]), await make([['<img src=x onerror=alert(1)>']])); eq(await p.locator('#pdfcompare-output img').count(), 0, 'escaped'); await click(p, 'pdfcompare-next'); eq(await p.locator('#pdfcompare-where img').count(), 0, 'escaped announcement');
+  await run(A, path.join(FX, 'locked.pdf')); has(await txt(p, 'pdfcompare-error'), 'The changed PDF is password-protected'); eq(await p.locator('#pdfcompare-error a').getAttribute('href'), '#/tool/pdfunlock');
+  await run(Buffer.from('not a pdf'), B); has(await txt(p, 'pdfcompare-error'), 'Could not read the original PDF'); eq(await summary(), '');
+  await run(A, B); has(await summary(), '3 changes'); await pick('b', A); eq(await summary(), '', 'an old result goes away with its file');
+  eq(requests.length, 0, 'requests that leave the site: ' + requests.join(', '));
+});
 t('pdftable', async p => {
   const { PDFDocument, StandardFonts } = require('../site/vendor/pdf-lib.min.js');
   const requests = []; const onRequest = r => { if (r.method() !== 'GET' || !/^(blob:|data:)/.test(r.url()) && new URL(r.url()).origin !== new URL(p.url()).origin) requests.push(r.url()); }; p.on('request', onRequest);
@@ -1336,7 +1372,7 @@ t('breathe', async p => {
     let bodyText = await p.locator('body').innerText(); for (const a of ['hello@oply.dev','sam@oply.dev']) bodyText = bodyText.split(a).join(''); const bad = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(bodyText); results.push({id:'no-personal-strings', ok:!bad, detail:bad?'found an unexpected email in visible text':'ok'}); await ctx.close(); }
   // the catalogue (js/tools.js) must match the tool modules
   { const ctx = await browser.newContext(); const p = await ctx.newPage(); await p.goto(base); await p.waitForTimeout(400);
-    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', pdftable:'pdfTableTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools', more2:'more2Tools' }; const out = []; const seen = new Set();
+    const diff = await p.evaluate(async () => { const { TOOLS } = await import('./js/tools.js'); const names = { text:'textTools', developer:'developerTools', privacy:'privacyTools', images:'imageTools', pdf:'pdfTools', pdftable:'pdfTableTools', pdfcompare:'pdfCompareTools', converters:'converterTools', labs:'labTools', labs2:'labTools2', motion:'motionTools', extras:'extraTools', more:'moreTools', more2:'more2Tools' }; const out = []; const seen = new Set();
       for (const [file, key] of Object.entries(names)) { const list = (await import('./js/' + file + '.js'))[key]; for (const tool of list) { seen.add(tool.id); const row = TOOLS.find(t => t.id === tool.id); if (!row) out.push('missing from tools.js: ' + tool.id); else { if (row.module !== file) out.push(tool.id + ': module should be ' + file); for (const k of ['name','desc','category']) if (row[k] !== tool[k]) out.push(tool.id + ': ' + k + ' differs'); if (typeof tool.render !== 'function') out.push(tool.id + ': no render()'); } } }
       for (const row of TOOLS) if (!seen.has(row.id)) out.push('in tools.js but in no module: ' + row.id); return out; });
     results.push({id:'catalogue-sync', ok: diff.length===0, detail: diff.length ? diff.slice(0,4).join(' | ') : 'tools.js matches the modules'}); await ctx.close(); }
